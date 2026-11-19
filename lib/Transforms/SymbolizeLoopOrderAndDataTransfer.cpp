@@ -27,14 +27,16 @@
 
 #include <algorithm>
 
+#include "dataflow-scheduler/Analysis/ArchViews/MemoryTree.h"
 #include "dataflow-scheduler/Dialect/KTDF/Analysis/PipelineScope.h"
 #include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
+#include "dataflow-scheduler/Dialect/KTDFArch/Analysis/DeviceManager.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "dataflow-scheduler/Transforms/Utils/Hoisting.h"
 #include "dataflow-scheduler/Transforms/Utils/LoopOrderSymbols.h"
-#include "ktir/Dialect/KTDP/KTDPAttrs.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/Support/raw_ostream.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -42,6 +44,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 #define PASS_NAME "symbolize-loop-order-and-data-transfer"
 #define DEBUG_LOOP_TILING
@@ -581,6 +584,17 @@ static bool collectTransferDeps(
     Operation* defOp = val.getDefiningOp();
     if (isa<mlir::ktdf::SelectMemrefOp>(defOp)) continue;
     if (!outermost->isProperAncestor(defOp)) continue;
+    // A buffer from ktdf.private is the same buffer on every iteration and
+    // keeps its contents until it is rewritten, so the buffer itself depends
+    // on no loop. Only values the region uses from outside it (e.g. dynamic
+    // alloc sizes) can make it depend on one.
+    if (auto privateOp = dyn_cast<mlir::ktdf::PrivateOp>(defOp)) {
+      if (!visited.insert(defOp).second) continue;
+      llvm::SetVector<Value> captured;
+      getUsedValuesDefinedAbove(privateOp->getRegions(), captured);
+      worklist.append(captured.begin(), captured.end());
+      continue;
+    }
     if (defOp->getNumRegions() != 0) return false;
     if (!visited.insert(defOp).second) continue;
     worklist.append(defOp->operand_begin(), defOp->operand_end());
@@ -593,27 +607,31 @@ static bool conditionalizeTransfer(
     ArrayRef<SymbolizedSetInfo> symbolizedSets,
     const llvm::DenseMap<Value, std::pair<unsigned, unsigned>>& selectedIVMap,
     const llvm::DenseMap<Operation*, std::pair<unsigned, unsigned>>&
-        loopSetInfo) {
-  // Step 1: Only transfers between global and ct_local memory -- loads (global
-  // -> ct_local) and stores (ct_local -> global) -- are allowed to be
-  // conditionalized. Check if the current data transfer is a global <-> local
-  // transfer
-  auto getMemorySpaceKind =
-      [](Value v) -> std::optional<mlir::ktdp::MemorySpaceKind> {
+        loopSetInfo,
+    const scheduler::arch_view::MemoryTree& memoryTree) {
+  // Step 1: Only transfers between global memory and per-core scratchpad
+  // memory -- loads (global -> scratchpad) and stores (scratchpad -> global) --
+  // are allowed to be conditionalized. The memory tree tells which memory a
+  // memref is on, whether its memory space is the device's memory kind (e.g.
+  // "L1") or a frontend memory space mapped to one.
+  enum class MemoryClass { Global, Scratchpad, Other };
+  auto classifyMemory = [&](Value v) -> MemoryClass {
     auto memrefType = dyn_cast<MemRefType>(v.getType());
-    if (!memrefType) return std::nullopt;
-    auto space = dyn_cast_or_null<mlir::ktdp::MemorySpaceAttr>(
+    if (!memrefType) return MemoryClass::Other;
+    auto resource = dyn_cast_if_present<scheduler::ResourceType>(
         memrefType.getMemorySpace());
-    if (!space) return std::nullopt;
-    return space.getKind();
+    if (!resource) return MemoryClass::Other;
+    if (memoryTree.isGlobalMemory(resource)) return MemoryClass::Global;
+    if (memoryTree.isPerCoreScratchPadMemory(resource))
+      return MemoryClass::Scratchpad;
+    return MemoryClass::Other;
   };
-  auto srcKind = getMemorySpaceKind(transfer.getSource());
-  auto dstKind = getMemorySpaceKind(transfer.getDestination());
-  if (!srcKind || !dstKind) return false;
-  bool isLoad = *srcKind == mlir::ktdp::MemorySpaceKind::global &&
-                *dstKind == mlir::ktdp::MemorySpaceKind::ct_local;
-  bool isStore = *srcKind == mlir::ktdp::MemorySpaceKind::ct_local &&
-                 *dstKind == mlir::ktdp::MemorySpaceKind::global;
+  MemoryClass srcClass = classifyMemory(transfer.getSource());
+  MemoryClass dstClass = classifyMemory(transfer.getDestination());
+  bool isLoad =
+      srcClass == MemoryClass::Global && dstClass == MemoryClass::Scratchpad;
+  bool isStore =
+      srcClass == MemoryClass::Scratchpad && dstClass == MemoryClass::Global;
   if (!isLoad && !isStore) return false;
 
   auto stage = transfer->getParentOfType<mlir::ktdf::StageOp>();
@@ -779,7 +797,8 @@ static bool conditionalizeTransfer(
 }
 
 static void conditionalizeDataTransfers(
-    ArrayRef<SymbolizedSetInfo> symbolizedSets, Operation* root) {
+    ArrayRef<SymbolizedSetInfo> symbolizedSets, Operation* root,
+    const scheduler::arch_view::MemoryTree& memoryTree) {
   // Step 1: Identify all data transfers and collect necessary metadata
   llvm::DenseMap<Value, std::pair<unsigned, unsigned>> selectedIVMap;
   llvm::DenseMap<Operation*, std::pair<unsigned, unsigned>> loopSetInfo;
@@ -803,7 +822,7 @@ static void conditionalizeDataTransfers(
   unsigned numConditionalized = 0;
   for (mlir::ktdf::DataTransferOp transfer : transfers)
     if (conditionalizeTransfer(transfer, symbolizedSets, selectedIVMap,
-                               loopSetInfo))
+                               loopSetInfo, memoryTree))
       ++numConditionalized;
 
 #ifdef DEBUG_LOOP_TILING
@@ -862,8 +881,15 @@ struct SymbolizeLoopOrderAndDataTransferPass
         symbolizeLoopOrdering(candidateSets);
 
     // Step 3: Make data transfers conditional on the loop ordering, to avoid
-    // redundant transfers
-    conditionalizeDataTransfers(symbolizedSets, module);
+    // redundant transfers. The device says which memories transfers are
+    // between; without one, no transfer is made conditional.
+    auto& deviceManager = getAnalysis<mlir::ktdf_arch::DeviceManager>();
+    auto* const device = deviceManager.getOrImportDevice();
+    if (!device) return;
+    auto& memoryTree =
+        deviceManager.getOrCreateView<scheduler::arch_view::MemoryTree>(
+            *device);
+    conditionalizeDataTransfers(symbolizedSets, module, memoryTree);
   }
 };
 

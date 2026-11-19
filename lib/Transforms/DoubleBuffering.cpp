@@ -79,17 +79,15 @@ struct CandidateShape {
   mlir::MemRefType memref_ty;
 };
 
-/// Extract the memory space attribute from a memref type.
-/// Returns std::nullopt if the memory space is not a MemorySpaceAttr.
-std::optional<mlir::ktdp::MemorySpaceAttr> extractMemorySpace(
-    mlir::MemRefType memref_ty) {
-  mlir::Attribute mspace_attr = memref_ty.getMemorySpace();
-  if (!mspace_attr) {
-    return std::nullopt;
-  }
-  if (auto ktdp_attr =
-          mlir::dyn_cast<mlir::ktdp::MemorySpaceAttr>(mspace_attr)) {
-    return ktdp_attr;
+/// Extract the memory space of a memref type as a memory resource the
+/// MemoryTree can look up. Either form is accepted: the device's own memory
+/// kind (e.g., "L1"), or a frontend memory space (e.g.,
+/// #ktdp.memory_space<ct_local>) that the device maps to one via
+/// mem_space_mapping. Returns std::nullopt if the memref has no memory space.
+std::optional<ResourceType> extractMemorySpace(mlir::MemRefType memref_ty) {
+  if (auto resource =
+          mlir::dyn_cast_if_present<ResourceType>(memref_ty.getMemorySpace())) {
+    return resource;
   }
   return std::nullopt;
 }
@@ -127,8 +125,8 @@ std::optional<CandidateShape> checkBufferShape(
 
   // b. Memory-space eligibility: check if it's per-core scratchpad memory.
   auto mspace_attr = extractMemorySpace(memref_ty);
-  if (!mspace_attr.has_value() || !memory_tree.isPerCoreScratchPadMemory(
-                                      llvm::cast<ResourceType>(*mspace_attr))) {
+  if (!mspace_attr.has_value() ||
+      !memory_tree.isPerCoreScratchPadMemory(*mspace_attr)) {
     LDBG(1) << " slot " << slot << " skipped : memory space ineligible ";
     return std::nullopt;
   }

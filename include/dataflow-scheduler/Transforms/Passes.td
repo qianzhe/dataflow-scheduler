@@ -773,8 +773,18 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
     candidate set and the tile sizes, and applies them to the IR. The values
     are currently a fixed test input: every candidate set keeps its original
     order and every tile size is 2.
+
+    The pass extracts the search space of each program (the module itself and
+    the modules directly nested in it) from its ktdf.tiling.reserve_size ops, and fails
+    if a symbol is of a form it does not support. A program tiled by the
+    fallback tiling, whose tile sizes have no ktdf.tiling.derive_size, is
+    reported in the debug log instead.
   }];
   let constructor = "::scheduler::createOptimizeLoopOrderAndTilingPass()";
+  let options = [
+    Option<"dumpSpace", "dump-space", "bool", /*default=*/"false",
+           "Print the search space of each program to stderr">
+  ];
   let dependentDialects = [
     "mlir::arith::ArithDialect",
     "mlir::ktdf::KTDFDialect"

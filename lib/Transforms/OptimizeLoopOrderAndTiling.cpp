@@ -22,18 +22,25 @@
 // by -symbolize-loop-order-and-data-transfer, i.e. the loop order of each
 // candidate set and the tile sizes, and applies them to the IR.
 //
+// The values are to be chosen by the auto-tuner, of which the extraction of
+// the search space is in place. Until the search is, a fixed test input is
+// applied.
+//
 //===----------------------------------------------------------------------===//
 
 #include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
+#include "dataflow-scheduler/Transforms/AutoTuner/SearchSpace.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "dataflow-scheduler/Transforms/Utils/LoopOrderSymbols.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/Support/DebugLog.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/Pass.h"
 
 #define PASS_NAME "optimize-loop-order-and-tiling"
+#define DEBUG_TYPE PASS_NAME
 
 using namespace mlir;
 
@@ -110,9 +117,33 @@ struct OptimizeLoopOrderAndTilingPass
       OptimizeLoopOrderAndTilingPass>::OptimizeLoopOrderAndTilingPassBase;
 
   void runOnOperation() override {
-    Operation* module = getOperation();
+    mlir::ModuleOp module = getOperation();
 
-    // Step 1: Apply values to the symbols. The values are not chosen yet, so
+    // Step 1: Extract the search space of each program. A symbol of a form
+    // the auto-tuner does not support is an error.
+    // The programs are the module and the modules nested in it, as for
+    // AddressAssignment.
+    llvm::SmallVector<mlir::ModuleOp> programs{module};
+    llvm::append_range(programs, module.getOps<mlir::ModuleOp>());
+    for (mlir::ModuleOp program : programs) {
+      FailureOr<scheduler::autotuner::Extraction> extraction =
+          scheduler::autotuner::extractSearchSpace(program);
+      if (failed(extraction)) return signalPassFailure();
+      std::string name = scheduler::autotuner::getProgramName(program);
+      if (extraction->skip_reason)
+        LDBG() << "skipping program " << name << ": "
+               << *extraction->skip_reason;
+      if (!dumpSpace) continue;
+      if (extraction->skip_reason) {
+        llvm::errs() << "search space of program " << name
+                     << ": skipped: " << *extraction->skip_reason << "\n";
+      } else if (!extraction->space.empty()) {
+        llvm::errs() << "search space of program " << name << ":\n";
+        extraction->space.print(llvm::errs());
+      }
+    }
+
+    // Step 2: Apply values to the symbols. The values are not chosen yet, so
     // a fixed test input is used for now.
     llvm::DenseMap<Value, int64_t> symbolValues = makeTestSymbolValues(module);
     if (failed(resolveSymbols(symbolValues))) return signalPassFailure();

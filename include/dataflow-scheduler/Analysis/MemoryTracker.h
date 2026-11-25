@@ -23,6 +23,7 @@
 #include <llvm/Support/Error.h>
 
 #include <cstddef>
+#include <optional>
 
 #include "dataflow-scheduler/Analysis/Mapping.h"
 
@@ -62,6 +63,11 @@ class MemoryTracker {
   /// @param memory_resource The memory resource attribute to query
   /// @return Total bytes allocated in this memory resource; asserts if unknown
   size_t getTotalAllocated(ResourceType memory_resource) const;
+
+  /// @brief Get the capacity of a memory resource
+  /// @param memory_resource The memory resource attribute to query
+  /// @return Its capacity in bytes, or nullopt if it is not tracked
+  std::optional<size_t> getCapacity(ResourceType memory_resource) const;
 
   /// @brief Puts each of \p memory_resources back to its first address
   /// @param memory_resources The memory resources to make available again

@@ -36,6 +36,7 @@
 #include <string>
 
 #include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -74,6 +75,28 @@ struct SearchSpace {
   [[nodiscard]] uint64_t getNumOrderPoints() const;
 
   void print(llvm::raw_ostream& os) const;
+};
+
+/// A value for each symbol: the result of each ktdf.tiling.reserve_size maps
+/// to the value it is to take.
+using Assignment = llvm::DenseMap<mlir::Value, int64_t>;
+
+/// A point in a search space: a value for each of its tile sizes, and an order
+/// for each of its sets of loops.
+struct Candidate {
+  /// tile_indices[i] indexes the values of tiles[i].
+  llvm::SmallVector<unsigned> tile_indices;
+  /// orders[g][d] is the value of positions[d] of orders[g], i.e. which of
+  /// the set's original loops is placed at depth d. A permutation of
+  /// 0..orders[g].size()-1.
+  llvm::SmallVector<llvm::SmallVector<unsigned>> orders;
+
+  /// The candidate with the smallest value of every tile size, and the
+  /// original order of every set.
+  [[nodiscard]] static Candidate getStart(const SearchSpace& space);
+
+  /// The values the candidate gives the symbols of `space`.
+  [[nodiscard]] Assignment toAssignment(const SearchSpace& space) const;
 };
 
 /// What extracting the search space of one program found.

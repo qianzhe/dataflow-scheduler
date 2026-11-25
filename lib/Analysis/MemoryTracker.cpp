@@ -122,6 +122,13 @@ size_t MemoryTracker::getTotalAllocated(ResourceType memory_resource) const {
   return getNextAvailableAddress(memory_resource) - reserved_it->second;
 }
 
+std::optional<size_t> MemoryTracker::getCapacity(
+    ResourceType memory_resource) const {
+  auto it = capacities_.find(memory_resource);
+  if (it == capacities_.end()) return std::nullopt;
+  return it->second;
+}
+
 void MemoryTracker::reset(llvm::ArrayRef<ResourceType> memory_resources) {
   for (ResourceType resource : memory_resources) {
     auto it = next_address_.find(resource);

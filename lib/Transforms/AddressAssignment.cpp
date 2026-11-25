@@ -26,7 +26,6 @@
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/DebugLog.h>
 #include <llvm/Support/LogicalResult.h>
-#include <mlir/Analysis/Presburger/IntegerRelation.h>
 #include <mlir/Dialect/Affine/IR/AffineOps.h>  // IWYU pragma: keep
 #include <mlir/Dialect/Affine/IR/ValueBoundsOpInterfaceImpl.h>
 #include <mlir/Dialect/Arith/IR/Arith.h>
@@ -36,9 +35,7 @@
 #include <mlir/IR/OpDefinition.h>
 #include <mlir/IR/OperationSupport.h>
 #include <mlir/IR/ValueRange.h>
-#include <mlir/Interfaces/AlignmentAttrInterface.h>
 #include <mlir/Interfaces/SideEffectInterfaces.h>
-#include <mlir/Interfaces/ValueBoundsOpInterface.h>
 #include <mlir/Pass/Pass.h>
 
 #include <memory>
@@ -48,6 +45,7 @@
 #include "dataflow-scheduler/Analysis/MemoryTrackerAnalysis.h"
 #include "dataflow-scheduler/Analysis/Utils.h"
 #include "dataflow-scheduler/Dialect/KTDF/KTDFDialect.h"  // IWYU pragma: keep
+#include "dataflow-scheduler/Transforms/AddressAssignmentUtils.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "dataflow-scheduler/Utils/SchedulerExtContext.h"
 
@@ -74,29 +72,17 @@ namespace {
   llvm::SmallVector<int64_t> result;
 
   unsigned dynamic_index = 0U;
-  for (auto [idx, dim] : llvm::enumerate(shape)) {
+  for (auto dim : shape) {
     if (mlir::ShapedType::isStatic(dim)) {
       result.push_back(dim);
       continue;
     }
 
-    const auto size = dynamic_sizes[dynamic_index++];
-    LDBG(1) << "  Dynamic dim " << idx << ": SSA value " << size;
-
     const auto maybe_bound =
-        mlir::ValueBoundsConstraintSet::computeConstantBound(
-            mlir::presburger::BoundType::UB, size, nullptr, true);
+        getDynamicSizeUpperBound(dynamic_sizes[dynamic_index++]);
     if (llvm::failed(maybe_bound)) {
-      LDBG(1) << "    Failed to compute constant upper bound";
-      LDBG(1)
-          << "    Note: ValueBoundsConstraintSet could not resolve the bound "
-             "to a constant value.";
-      LDBG(1) << "    This may require more sophisticated analysis or manual "
-                 "annotation.";
       return llvm::failure();
     }
-
-    LDBG(1) << "    Computed upper bound: " << *maybe_bound;
     result.push_back(*maybe_bound);
   }
 
@@ -123,58 +109,14 @@ struct AllocOp
         .getEffects(effects);
   }
 
-  /// Tries to get the dynamic sizes associated with this allocation, if any.
-  [[nodiscard]] auto getDynamicSizes() -> llvm::FailureOr<mlir::OperandRange> {
-    if (auto alloc = llvm::dyn_cast<mlir::memref::AllocOp>(getOperation())) {
-      return alloc.getDynamicSizes();
-    }
-    if (auto alloc = llvm::dyn_cast<mlir::memref::AllocaOp>(getOperation())) {
-      return alloc.getDynamicSizes();
-    }
-    return llvm::failure();
-  }
-
   /// Tries to get the static upper bound for the allocated memref shape.
   [[nodiscard]] auto getUpperShapeBound()
       -> llvm::FailureOr<llvm::SmallVector<int64_t>> {
     if (getType().hasStaticShape()) {
       return llvm::to_vector(getType().getShape());
     }
-
-    const auto maybe_sizes = getDynamicSizes();
-    if (llvm::failed(maybe_sizes)) {
-      return llvm::failure();
-    }
-    return getUpperBound(getType().getShape(), *maybe_sizes);
-  }
-
-  /// Tries to get the static upper bound for the largest element offset.
-  [[nodiscard]] auto getUpperOffsetBound() -> llvm::FailureOr<size_t> {
-    auto maybe_shape = getUpperShapeBound();
-    if (llvm::failed(maybe_shape)) {
-      return llvm::failure();
-    }
-
-    llvm::SmallVector<int64_t> strides;
-    int64_t offset;
-    if (llvm::failed(getType().getLayout().getStridesAndOffset(
-            *maybe_shape, strides, offset)) ||
-        offset < 0 ||
-        llvm::any_of(strides, [](int64_t stride) { return stride < 0; })) {
-      LDBG() << "unsupported layout: " << getType().getLayout();
-      return llvm::failure();
-    }
-
-    auto result = static_cast<size_t>(offset);
-    for (auto [sz, stride] : llvm::zip_equal(*maybe_shape, strides)) {
-      size_t temp;
-      if (__builtin_mul_overflow(sz - 1, stride, &temp) ||
-          __builtin_add_overflow(result, temp, &result)) {
-        LDBG() << "allocation too large";
-        return llvm::failure();
-      }
-    }
-    return result;
+    return getUpperBound(getType().getShape(),
+                         getAllocationDynamicSizes(getOperation()));
   }
 
   /// Tries to get the static lower bound for the allocation size.
@@ -182,36 +124,16 @@ struct AllocOp
     LDBG(1) << "Analyzing allocation: " << *this;
     LDBG(1) << "  Type: " << getResult().getType();
 
-    const auto maybe_offset = getUpperOffsetBound();
-    if (llvm::failed(maybe_offset)) {
+    const auto maybe_shape = getUpperShapeBound();
+    if (llvm::failed(maybe_shape)) {
       return llvm::failure();
     }
-    const auto maybe_size =
-        tryGetSizeInBytes(getResult().getType().getElementType());
-    if (!maybe_size) {
-      LDBG() << "unsupported element type";
-      return llvm::failure();
-    }
-
-    size_t total_bytes;
-    if (__builtin_mul_overflow(*maybe_offset + 1, *maybe_size, &total_bytes)) {
-      LDBG() << "allocation too large";
-      return llvm::failure();
-    }
-
-    LDBG(1) << "  Total size: " << total_bytes << " bytes (" << *maybe_offset
-            << " elements * " << *maybe_size << " bytes/element)";
-    return total_bytes;
+    return getAllocationSizeInBytes(getType(), *maybe_shape);
   }
 
   /// Gets the alignment requirement, if any.
-  [[nodiscard]] auto getAlignment() -> llvm::MaybeAlign {
-    if (auto iface =
-            llvm::dyn_cast<mlir::AlignmentAttrOpInterface>(getOperation());
-        iface) {
-      return iface.getMaybeAlign();
-    }
-    return {};
+  [[nodiscard]] auto getAlignment() -> llvm::Align {
+    return getAllocationAlignment(getOperation());
   }
 };
 
@@ -219,23 +141,9 @@ struct AllocOp
 /// nested module so each program is collected on its own.
 [[nodiscard]] auto collectAllocations(mlir::ModuleOp scope)
     -> llvm::SmallVector<AllocOp> {
-  llvm::SmallVector<AllocOp> allocs;
-
-  scope.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation* op) {
-    if (op != scope.getOperation() && llvm::isa<mlir::ModuleOp>(op)) {
-      return mlir::WalkResult::skip();
-    }
-    if (auto alloc = llvm::dyn_cast<AllocOp>(op)) {
-      if (alloc.getType().getMemorySpace()) {
-        allocs.push_back(alloc);
-      } else {
-        LDBG(1) << "Skipping allocation with missing memory space: " << alloc;
-      }
-    }
-    return mlir::WalkResult::advance();
-  });
-
-  return allocs;
+  return llvm::map_to_vector(
+      collectAddressedAllocations(scope),
+      [](mlir::Operation* op) { return llvm::cast<AllocOp>(op); });
 }
 
 /// Gets whether any allocation under \p module names a memory space.
@@ -341,15 +249,10 @@ struct AddressAssignmentPass
       // Only the memories this program has to itself start over. Global memory
       // is how one program hands its results to the next, so it keeps what
       // earlier ones left in it.
-      llvm::SmallDenseSet<ResourceType> reusable;
-      for (auto alloc : allocs) {
-        const auto space =
-            llvm::cast<ResourceType>(alloc.getType().getMemorySpace());
-        if (!tracker.getMemoryTree().isGlobalMemory(space)) {
-          reusable.insert(space);
-        }
-      }
-      tracker.reset(llvm::to_vector(reusable));
+      enterProgram(tracker.getTracker(), tracker.getMemoryTree(),
+                   llvm::map_to_vector(allocs, [](AllocOp alloc) {
+                     return alloc.getOperation();
+                   }));
 
       for (auto alloc : allocs) {
         if (failed(processAllocation(alloc, tracker, builder))) {
@@ -388,7 +291,7 @@ struct AddressAssignmentPass
         llvm::cast<ResourceType>(memref_type.getMemorySpace());
     assert(memory_space_attr);
 
-    const auto alignment = alloc.getAlignment().valueOrOne();
+    const auto alignment = alloc.getAlignment();
     auto address_result =
         tracker.allocate(memory_space_attr, *maybe_size, alignment.value());
 

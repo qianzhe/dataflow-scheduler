@@ -23,6 +23,7 @@
 
 #include "dataflow-scheduler/Transforms/Utils/LoopOrderSymbols.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 
@@ -212,6 +213,29 @@ void SearchSpace::print(llvm::raw_ostream& os) const {
     os << "  order " << index << ": " << group.size() << " loops\n";
   os << "  points: " << getNumTilePoints() << " tile sizes x "
      << getNumOrderPoints() << " loop orders\n";
+}
+
+Candidate Candidate::getStart(const SearchSpace& space) {
+  Candidate candidate;
+  candidate.tile_indices.assign(space.tiles.size(), 0);
+  for (const OrderGroup& group : space.orders)
+    candidate.orders.push_back(
+        llvm::to_vector(llvm::seq<unsigned>(0, group.size())));
+  return candidate;
+}
+
+Assignment Candidate::toAssignment(const SearchSpace& space) const {
+  assert(tile_indices.size() == space.tiles.size() &&
+         orders.size() == space.orders.size() &&
+         "the candidate is not of this search space");
+  Assignment assignment;
+  for (auto [tile, index] : llvm::zip_equal(space.tiles, tile_indices))
+    assignment[ktdf::TilingReserveSizeOp(tile.op).getResult()] =
+        tile.values[index];
+  for (auto [group, order] : llvm::zip_equal(space.orders, orders))
+    for (auto [position, value] : llvm::zip_equal(group.positions, order))
+      assignment[ktdf::TilingReserveSizeOp(position).getResult()] = value;
+  return assignment;
 }
 
 FailureOr<Extraction> extractSearchSpace(ModuleOp program) {

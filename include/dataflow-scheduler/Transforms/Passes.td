@@ -779,11 +779,23 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
     if a symbol is of a form it does not support. A program tiled by the
     fallback tiling, whose tile sizes have no ktdf.tiling.derive_size, is
     reported in the debug log instead.
+
+    With `assignment`, the given values are applied instead, after checking
+    that they are legal: each tile size is in its search space, each set's
+    loop positions form a permutation, no loop runs more iterations than the
+    hardware allows, and the buffers fit in memory.
   }];
   let constructor = "::scheduler::createOptimizeLoopOrderAndTilingPass()";
   let options = [
     Option<"dumpSpace", "dump-space", "bool", /*default=*/"false",
-           "Print the search space of each program to stderr">
+           "Print the search space of each program to stderr">,
+    ListOption<"assignment", "assignment", "int64_t",
+           "Values to apply instead of searching, one per "
+           "ktdf.tiling.reserve_size of the tuned programs in pre-order, "
+           "loop positions included (tests, debugging)">,
+    Option<"maxTripCount", "max-trip-count", "int64_t", /*default=*/"0",
+           "Test only: the largest trip count a loop may have, in place of "
+           "the device's limit (0: use the device's)">
   ];
   let dependentDialects = [
     "mlir::arith::ArithDialect",

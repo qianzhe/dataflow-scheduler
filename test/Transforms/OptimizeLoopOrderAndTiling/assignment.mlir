@@ -32,15 +32,24 @@
 // MEMORY: dual_broadcast_add.mlir:57:{{.*}}: error: auto-tuner: the assignment does not satisfy the restriction 'buffers fit in memory': the buffers in "L1" need 1589248 bytes, but only 1048576 of its 1048576 bytes are free on entry to the program; this buffer is the first that does not fit
 // MEMORY: note: in program @local_schedule_0
 
-// With a limit of 255 iterations, Ti = 1 gives the i loop 256 tiles ...
+// With a limit of 255 iterations, Ti = 1 gives the i loop 256 tiles. Every
+// restriction that is violated is reported: Ti = 1 also leaves the parallel
+// loop over the rows of a tile, which is split across 2 instances, 1 row.
 // RUN: not dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="assignment=1,1,1,0,1,2,0,1,0,1 max-trip-count=255" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TRIP
 // TRIP: dual_broadcast_add.mlir:85:{{.*}}: error: auto-tuner: the assignment does not satisfy the restriction 'loop trip count': this loop runs 256 iterations, more than the limit of 255
 // TRIP: note: in program @local_schedule_0
+// TRIP: dual_broadcast_add.mlir:254:{{.*}}: error: auto-tuner: the assignment does not satisfy the restriction 'parallel loop divides evenly': the upper bound 1 of this parallel loop is not a multiple of its 2 instances
+// TRIP: note: in program @local_schedule_0
 
-// ... and Ti = 256 gives a tile of i 256 iterations.
+// Ti = 256 gives a tile of i 256 iterations, ...
 // RUN: not dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="assignment=2,256,2,0,1,2,0,1,0,1 max-trip-count=255" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TRIP-TILE
 // TRIP-TILE: error: auto-tuner: the assignment does not satisfy the restriction 'loop trip count': this loop runs 256 iterations, more than the limit of 255
 
-// Without a limit, both are legal.
-// RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="assignment=1,1,1,0,1,2,0,1,0,1" -o /dev/null
+// ... which is legal without the limit.
 // RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="assignment=2,256,2,0,1,2,0,1,0,1" -o /dev/null
+
+// Without the limit, Ti = 1 still breaks only the parallel loop.
+// RUN: not dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="assignment=1,1,1,0,1,2,0,1,0,1" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PARALLEL
+// PARALLEL-NOT: 'loop trip count'
+// PARALLEL: error: auto-tuner: the assignment does not satisfy the restriction 'parallel loop divides evenly'
+// PARALLEL-NOT: 'loop trip count'

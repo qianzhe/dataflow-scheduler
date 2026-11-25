@@ -381,6 +381,58 @@ std::optional<Violation> TripCountRestriction::check(
 }
 
 //===----------------------------------------------------------------------===//
+// ParallelDistributionRestriction
+//===----------------------------------------------------------------------===//
+
+FailureOr<std::unique_ptr<ParallelDistributionRestriction>>
+ParallelDistributionRestriction::create(ModuleOp program) {
+  llvm::SmallVector<ktdf::ParallelOp> loops;
+  WalkResult result = program->walk<WalkOrder::PreOrder>([&](Operation* op) {
+    if (auto module = dyn_cast<ModuleOp>(op); module && module != program)
+      return WalkResult::skip();
+    auto loop = dyn_cast<ktdf::ParallelOp>(op);
+    if (!loop) return WalkResult::advance();
+    if (llvm::none_of(loop.getUpperBounds(),
+                      SymbolicEvaluator::dependsOnSymbol))
+      return WalkResult::advance();
+    for (Value bound : loop.getUpperBounds())
+      if (failed(SymbolicEvaluator::verify(
+              bound, loop, "the upper bound of the parallel loop")))
+        return WalkResult::interrupt();
+    loops.push_back(loop);
+    return WalkResult::advance();
+  });
+  if (result.wasInterrupted()) return failure();
+  return std::unique_ptr<ParallelDistributionRestriction>(
+      new ParallelDistributionRestriction(std::move(loops)));
+}
+
+std::optional<Violation> ParallelDistributionRestriction::check(
+    const Assignment& assignment) const {
+  SymbolicEvaluator evaluator(assignment);
+  for (ktdf::ParallelOp loop : loops_) {
+    int64_t num_instances = loop.getNumInstances();
+    for (Value bound : loop.getUpperBounds()) {
+      FailureOr<int64_t> upper = evaluator.evaluate(bound);
+      if (failed(upper)) {
+        return Violation{loop.getLoc(),
+                         "cannot compute the upper bound of this parallel "
+                         "loop under the assignment"};
+      }
+      if (num_instances > 0 && *upper % num_instances == 0) continue;
+
+      std::string message;
+      llvm::raw_string_ostream os(message);
+      os << "the upper bound " << *upper
+         << " of this parallel loop is not a multiple of its " << num_instances
+         << " instances";
+      return Violation{loop.getLoc(), std::move(message)};
+    }
+  }
+  return std::nullopt;
+}
+
+//===----------------------------------------------------------------------===//
 // makeRestrictions
 //===----------------------------------------------------------------------===//
 
@@ -394,6 +446,9 @@ FailureOr<RestrictionSet> makeRestrictions(ModuleOp program,
     if (failed(trip_count)) return failure();
     restrictions.add(std::move(*trip_count));
   }
+  auto parallel = ParallelDistributionRestriction::create(program);
+  if (failed(parallel)) return failure();
+  if (!(*parallel)->empty()) restrictions.add(std::move(*parallel));
   if (entry && !allocs.empty()) {
     FailureOr<ProgramAllocations> allocations =
         ProgramAllocations::analyze(allocs, /*skip_unknown=*/false);

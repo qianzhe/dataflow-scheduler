@@ -5,9 +5,7 @@
 
 // CHECK-DAG:   %[[C0:.+]] = arith.constant 0 : index
 // CHECK-DAG:   %[[C1:.+]] = arith.constant 1 : index
-// CHECK-DAG:   %[[C2:.+]] = arith.constant 2 : index
 // CHECK-DAG:   %[[C3:.+]] = arith.constant 3 : index
-// CHECK-DAG:   %[[C32:.+]] = arith.constant 32 : index
 // CHECK-DAG:   %[[C64:.+]] = arith.constant 64 : index
 // CHECK-DAG:   %[[C128:.+]] = arith.constant 128 : index
 // CHECK-DAG:   %[[C0LLU0:.+]] = dataflow.get_unit {core = 0 : i32, corelet = 0 : i32, name = "C0-l1lu-CL0", type = "l1lu"} : index
@@ -28,9 +26,11 @@
 // CHECK-DAG:   %[[IMM:.+]] = vectorchain.constant_bitstream {value = [0x3c00]} : vector<1xf16>
 // CHECK-DAG:   %[[SPLAT:.+]] = vectorchain.shuffle input(%[[IMM]]) {indices = [0 : i32], repetition = 64 : i32} : vector<1xf16>, vector<64xf16>
 // CHECK:       agen.vector_store %[[SPLAT]], %[[REG]][%[[C0]]] {store_order = #map, store_set = #set} : memref<64xf16>, vector<64xf16>
+// The auto-tuner keeps its start point, the smallest legal tile sizes: 2 for
+// the 6 rows, which are split across 2 instances, and 1 for the 64 columns, so
+// the loop over the columns of one tile is gone.
 // CHECK:       scf.for %[[IV0:.+]] = %[[C0]] to %[[C3]] step %[[C1]] {
-// CHECK-NEXT:  scf.for %[[IV1:.+]] = %[[C0]] to %[[C32]] step %[[C1]] {
-// CHECK-NEXT:  scf.for %[[IV2:.+]] = %[[C0]] to %[[C2]] step %[[C1]] {
+// CHECK-NEXT:  scf.for %[[IV1:.+]] = %[[C0]] to %[[C64]] step %[[C1]] {
 // CHECK-DAG:   %[[MAP0:.+]] = uniform.def_immutable_mapping([%[[C0SFU0]] -> %[[C0LLU0]]], [%[[C1SFU0]] -> %[[C1LLU0]]], [%[[C0SFU1]] -> %[[C0LLU1]]], [%[[C1SFU1]] -> %[[C1LLU1]]]):index
 // CHECK-DAG:   %[[FROM:.+]] = uniform.query_map(map:%[[MAP0]], key:%[[ARG0]]) : index
 // CHECK-DAG:   %[[RECV:.+]] = dataflow.receive %[[FROM]] : vector<64xf16>

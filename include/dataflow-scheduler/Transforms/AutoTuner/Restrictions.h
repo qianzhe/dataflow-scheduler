@@ -18,7 +18,8 @@
 //
 // The restrictions a candidate of the auto-tuner has to satisfy beyond those
 // its search space builds in: every loop runs no more iterations than the
-// hardware allows (R5), and the buffers fit in memory (R6).
+// hardware allows (R5), the buffers fit in memory (R6), and the iterations of
+// a parallel loop divide evenly among its instances (R7).
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,6 +34,7 @@
 
 #include "dataflow-scheduler/Analysis/ArchViews/MemoryTree.h"
 #include "dataflow-scheduler/Analysis/MemoryTracker.h"
+#include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
 #include "dataflow-scheduler/Transforms/AutoTuner/SearchSpace.h"
 #include "dataflow-scheduler/Transforms/AutoTuner/TargetInfo.h"
 #include "llvm/ADT/DenseMap.h"
@@ -170,6 +172,33 @@ class TripCountRestriction : public Restriction {
   int64_t max_trip_count_;
 };
 
+/// R7: every ktdf.parallel whose upper bound depends on a symbol has an upper
+/// bound that is a multiple of its num_instances, so that each instance gets
+/// the same number of iterations, as its lowering requires.
+class ParallelDistributionRestriction : public Restriction {
+ public:
+  /// Fails, with an error emitted, if an upper bound of a ktdf.parallel of
+  /// `program` that depends on a symbol cannot be evaluated.
+  static mlir::FailureOr<std::unique_ptr<ParallelDistributionRestriction>>
+  create(mlir::ModuleOp program);
+
+  [[nodiscard]] llvm::StringRef name() const override {
+    return "parallel loop divides evenly";
+  }
+  [[nodiscard]] std::optional<Violation> check(
+      const Assignment& assignment) const override;
+
+  /// Whether there is no loop to check.
+  [[nodiscard]] bool empty() const { return loops_.empty(); }
+
+ private:
+  explicit ParallelDistributionRestriction(
+      llvm::SmallVector<mlir::ktdf::ParallelOp> loops)
+      : loops_(std::move(loops)) {}
+
+  llvm::SmallVector<mlir::ktdf::ParallelOp> loops_;
+};
+
 /// R6: the buffers of a program fit in memory, from the state of the memory
 /// on entry to the program.
 class MemoryRestriction : public Restriction {
@@ -195,7 +224,8 @@ class MemoryRestriction : public Restriction {
 
 /// Makes the restrictions of `program`. `entry` is the state of memory on
 /// entry to the program, and `allocs` its allocations; R6 is left out when
-/// either is missing. R5 is left out when `target` has no trip-count limit.
+/// either is missing. R5 is left out when `target` has no trip-count limit,
+/// and R7 when no ktdf.parallel depends on a symbol.
 /// Fails, with an error emitted, if a value a restriction needs cannot be
 /// evaluated.
 mlir::FailureOr<RestrictionSet> makeRestrictions(

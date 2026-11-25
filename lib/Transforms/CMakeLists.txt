@@ -4,7 +4,9 @@ add_dataflow_scheduler_library(DataflowSchedulerTransforms
     PathExpansion/Materializer.cpp
     PathExpansion/Planner.cpp
     PathExpansion/PlannerFactories.cpp
+    AutoTuner/CostModel.cpp
     AutoTuner/Restrictions.cpp
+    AutoTuner/SearchStrategy.cpp
     AutoTuner/SearchSpace.cpp
     CustomLinalgBufferization.cpp
     AddressAssignment.cpp

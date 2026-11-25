@@ -22,10 +22,10 @@
 // by -symbolize-loop-order-and-data-transfer, i.e. the loop order of each
 // candidate set and the tile sizes, and applies them to the IR.
 //
-// The values are to be chosen by the auto-tuner, of which the extraction of
-// the search space and the restrictions are in place. Until the search is, a
-// fixed test input is applied, or the values given by the `assignment` option
-// once they are checked.
+// The values are chosen by the auto-tuner: for each program, it extracts the
+// search space of its symbols and the restrictions on them, and searches the
+// space with a cost model. The `assignment` option gives values instead,
+// which are only checked.
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,11 +33,12 @@
 #include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
 #include "dataflow-scheduler/Dialect/KTDFArch/Analysis/DeviceManager.h"
 #include "dataflow-scheduler/Transforms/AddressAssignmentUtils.h"
+#include "dataflow-scheduler/Transforms/AutoTuner/CostModel.h"
 #include "dataflow-scheduler/Transforms/AutoTuner/Restrictions.h"
 #include "dataflow-scheduler/Transforms/AutoTuner/SearchSpace.h"
+#include "dataflow-scheduler/Transforms/AutoTuner/SearchStrategy.h"
 #include "dataflow-scheduler/Transforms/AutoTuner/TargetInfo.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
-#include "dataflow-scheduler/Transforms/Utils/LoopOrderSymbols.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/DebugLog.h"
@@ -101,32 +102,17 @@ static LogicalResult resolveSymbols(
   return success();
 }
 
-static llvm::DenseMap<Value, int64_t> makeTestSymbolValues(Operation* root) {
-  // [TEMP FUNCTION] Generate a test input for resolveSymbols(). Every tile size
-  // is 2, and every candidate set keeps its original loop order, i.e.
-  // positions[d] = d.
-  llvm::DenseMap<Value, int64_t> symbolValues;
-  root->walk([&](mlir::ktdf::TilingReserveSizeOp reserveOp) {
-    // Loop position symbols are tagged with their depth in the candidate set.
-    if (auto depth = reserveOp->getAttrOfType<IntegerAttr>(
-            scheduler::kLoopOrderDepthAttr))
-      symbolValues[reserveOp.getResult()] = depth.getInt();
-    else  // Everything else is a tile size.
-      symbolValues[reserveOp.getResult()] = 2;
-  });
-  return symbolValues;
-}
-
 namespace autotuner = scheduler::autotuner;
 
-/// Turns the values of the `assignment` option into a candidate for each
-/// tuned program, i.e. each program with a search space. The values are one
-/// per symbol of the tuned programs, in pre-order of the whole module. Emits
-/// an error and fails if they do not fit the search spaces.
+/// Turns the values of the `option` option (`assignment` or
+/// `synthetic-target`) into a candidate for each tuned program, i.e. each
+/// program with a search space. The values are one per symbol of the tuned
+/// programs, in pre-order of the whole module. Emits an error and fails if they
+/// do not fit the search spaces.
 static FailureOr<SmallVector<std::optional<autotuner::Candidate>>>
-parseAssignment(ModuleOp module, ArrayRef<ModuleOp> programs,
+parseCandidates(ModuleOp module, ArrayRef<ModuleOp> programs,
                 ArrayRef<std::optional<autotuner::SearchSpace>> spaces,
-                ArrayRef<int64_t> values) {
+                ArrayRef<int64_t> values, StringRef option) {
   llvm::DenseSet<Operation*> tuned;
   for (auto [program, space] : llvm::zip_equal(programs, spaces))
     if (space) tuned.insert(program);
@@ -135,7 +121,8 @@ parseAssignment(ModuleOp module, ArrayRef<ModuleOp> programs,
     if (tuned.contains(op->getParentOfType<ModuleOp>())) symbols.push_back(op);
   });
   if (symbols.size() != values.size()) {
-    module.emitError() << "auto-tuner: the assignment has " << values.size()
+    module.emitError() << "auto-tuner: the " << option << " has "
+                       << values.size()
                        << " values, but the tuned programs have "
                        << symbols.size() << " symbols";
     return failure();
@@ -156,9 +143,8 @@ parseAssignment(ModuleOp module, ArrayRef<ModuleOp> programs,
       const auto* it = llvm::find(tile.values, value);
       if (it == tile.values.end()) {
         InFlightDiagnostic diag = ktdf::TilingReserveSizeOp(tile.op).emitError()
-                                  << "auto-tuner: the assignment gives the "
-                                     "tile size "
-                                  << value
+                                  << "auto-tuner: the " << option
+                                  << " gives the tile size " << value
                                   << ", which is not one of its legal values [";
         llvm::interleaveComma(tile.values, diag);
         diag << "]";
@@ -181,8 +167,8 @@ parseAssignment(ModuleOp module, ArrayRef<ModuleOp> programs,
       if (!is_permutation) {
         InFlightDiagnostic diag =
             ktdf::TilingReserveSizeOp(group.positions.front()).emitError()
-            << "auto-tuner: the assignment gives the loop positions of this "
-               "set the values [";
+            << "auto-tuner: the " << option
+            << " gives the loop positions of this set the values [";
         llvm::interleaveComma(order, diag);
         diag << "], which are not a permutation of 0.." << group.size() - 1;
         return failure();
@@ -234,26 +220,39 @@ struct OptimizeLoopOrderAndTilingPass
         spaces.push_back(std::move(extraction->space));
     }
 
-    // Step 2: Apply values to the symbols: those given, once checked, or
-    // until the values are chosen, a fixed test input.
-    if (!assignment.empty()) {
-      if (failed(applyAssignment(module, programs, spaces)))
-        signalPassFailure();
-      return;
-    }
-    llvm::DenseMap<Value, int64_t> symbolValues = makeTestSymbolValues(module);
-    if (failed(resolveSymbols(symbolValues))) return signalPassFailure();
+    // Step 2: Choose the values of the symbols of each program, and apply
+    // them.
+    if (failed(tunePrograms(module, programs, spaces))) signalPassFailure();
   }
 
  private:
-  /// Checks the values of the `assignment` option against the restrictions
-  /// of each program, and applies them.
-  LogicalResult applyAssignment(
+  /// Chooses the values of the symbols of each tuned program, or with the
+  /// `assignment` option checks the given ones, and applies them. A program
+  /// that is not tuned is left alone.
+  LogicalResult tunePrograms(
       ModuleOp module, ArrayRef<ModuleOp> programs,
       ArrayRef<std::optional<autotuner::SearchSpace>> spaces) {
-    FailureOr<SmallVector<std::optional<autotuner::Candidate>>> candidates =
-        parseAssignment(module, programs, spaces, assignment);
-    if (failed(candidates)) return failure();
+    // The given values, if any.
+    SmallVector<std::optional<autotuner::Candidate>> given(programs.size());
+    if (!assignment.empty()) {
+      auto candidates =
+          parseCandidates(module, programs, spaces, assignment, "assignment");
+      if (failed(candidates)) return failure();
+      given = std::move(*candidates);
+    }
+
+    // The targets of the test-only synthetic cost model.
+    SmallVector<std::optional<autotuner::Candidate>> targets(programs.size());
+    if (costModel == "synthetic") {
+      auto candidates = parseCandidates(module, programs, spaces,
+                                        syntheticTarget, "synthetic-target");
+      if (failed(candidates)) return failure();
+      targets = std::move(*candidates);
+    } else if (costModel != "dummy") {
+      module.emitError() << "auto-tuner: unknown cost-model '" << costModel
+                         << "', expected 'dummy' or 'synthetic'";
+      return failure();
+    }
 
     // The memory the programs allocate from. One tracker follows what is live
     // from program to program. It starts from what earlier passes have
@@ -286,30 +285,36 @@ struct OptimizeLoopOrderAndTilingPass
     // The programs run in order, so each starts from what the ones before it
     // left in memory.
     llvm::DenseMap<Value, int64_t> symbolValues;
-    for (auto [program, space, candidate, program_allocs] :
-         llvm::zip_equal(programs, spaces, *candidates, allocs)) {
+    for (auto [program, space, given_candidate, synthetic_target,
+               program_allocs] :
+         llvm::zip_equal(programs, spaces, given, targets, allocs)) {
       ModuleOp program_op = program;
       if (memory)
         scheduler::enterProgram(*memory, *memory_tree, program_allocs);
 
       autotuner::Assignment values;
-      if (candidate) {
-        values = candidate->toAssignment(*space);
+      if (space) {
         FailureOr<autotuner::RestrictionSet> restrictions =
             autotuner::makeRestrictions(program_op, *target,
                                         memory ? &*memory : nullptr,
                                         program_allocs);
         if (failed(restrictions)) return failure();
-        auto violations = restrictions->check(values);
-        for (auto& [restriction, violation] : violations) {
-          InFlightDiagnostic diag =
-              mlir::emitError(violation.loc)
-              << "auto-tuner: the assignment does not satisfy the restriction '"
-              << restriction->name() << "': " << violation.message;
-          diag.attachNote(program_op.getLoc())
-              << "in program " << autotuner::getProgramName(program_op);
+
+        autotuner::Candidate chosen;
+        if (given_candidate) {
+          auto violations =
+              restrictions->check(given_candidate->toAssignment(*space));
+          reportViolations(program_op, violations,
+                           "the assignment does not satisfy");
+          if (!violations.empty()) return failure();
+          chosen = *given_candidate;
+        } else {
+          FailureOr<autotuner::Candidate> found =
+              search(program_op, *space, *restrictions, synthetic_target);
+          if (failed(found)) return failure();
+          chosen = std::move(*found);
         }
-        if (!violations.empty()) return failure();
+        values = chosen.toAssignment(*space);
       }
 
       // What the program allocates stays allocated in global memory for the
@@ -318,13 +323,68 @@ struct OptimizeLoopOrderAndTilingPass
       if (memory) {
         FailureOr<autotuner::ProgramAllocations> allocations =
             autotuner::ProgramAllocations::analyze(program_allocs,
-                                                   /*skip_unknown=*/!candidate);
+                                                   /*skip_unknown=*/!space);
         if (failed(allocations)) return failure();
         (void)allocations->allocate(*memory, values);
       }
       symbolValues.insert(values.begin(), values.end());
     }
     return resolveSymbols(symbolValues);
+  }
+
+  /// Searches the space of `program` for the best legal candidate.
+  FailureOr<autotuner::Candidate> search(
+      ModuleOp program, const autotuner::SearchSpace& space,
+      const autotuner::RestrictionSet& restrictions,
+      const std::optional<autotuner::Candidate>& synthetic_target) {
+    std::unique_ptr<autotuner::CostModel> model;
+    if (synthetic_target)
+      model = std::make_unique<autotuner::SyntheticCostModel>(
+          space, *synthetic_target);
+    else
+      model = std::make_unique<autotuner::DummyCostModel>();
+    autotuner::CandidateEvaluator evaluator(*model, program, space,
+                                            maxEvaluations);
+    autotuner::GreedyDescent strategy(maxEvaluations,
+                                      dumpSearch ? &llvm::errs() : nullptr);
+
+    std::string name = autotuner::getProgramName(program);
+    if (dumpSearch) llvm::errs() << "search of program " << name << ":\n";
+    FailureOr<autotuner::Candidate> best =
+        strategy.search(space, restrictions, evaluator);
+    if (failed(best)) {
+      // Say why the start point is not legal.
+      auto violations = restrictions.check(
+          autotuner::Candidate::getStart(space).toAssignment(space));
+      reportViolations(program, violations,
+                       "no legal candidate found; the start point does not "
+                       "satisfy");
+      return failure();
+    }
+    if (dumpSearch) {
+      llvm::errs() << "  result: ";
+      autotuner::printCandidate(space, *best, llvm::errs());
+      llvm::errs() << " after " << evaluator.getNumEvaluations()
+                   << " evaluations\n";
+    }
+    return best;
+  }
+
+  /// Reports each violation on its op, as "auto-tuner: <what> the restriction
+  /// ...", with a note at `program`.
+  static void reportViolations(
+      ModuleOp program,
+      ArrayRef<std::pair<const autotuner::Restriction*, autotuner::Violation>>
+          violations,
+      StringRef what) {
+    for (const auto& [restriction, violation] : violations) {
+      InFlightDiagnostic diag = mlir::emitError(violation.loc)
+                                << "auto-tuner: " << what
+                                << " the restriction '" << restriction->name()
+                                << "': " << violation.message;
+      diag.attachNote(program.getLoc())
+          << "in program " << autotuner::getProgramName(program);
+    }
   }
 };
 

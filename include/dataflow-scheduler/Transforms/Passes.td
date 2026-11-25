@@ -771,8 +771,9 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
     Selects values for the symbols left in the IR by
     symbolize-loop-order-and-data-transfer, i.e. the loop order of each
     candidate set and the tile sizes, and applies them to the IR. The values
-    are currently a fixed test input: every candidate set keeps its original
-    order and every tile size is 2.
+    are chosen by a greedy descent over the legal values with a cost model.
+    Until the cost model exists, a dummy one keeps the start point: every set
+    in its original order, and every tile size at its smallest legal value.
 
     The pass extracts the search space of each program (the module itself and
     the modules directly nested in it) from its ktdf.tiling.reserve_size ops, and fails
@@ -783,7 +784,9 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
     With `assignment`, the given values are applied instead, after checking
     that they are legal: each tile size is in its search space, each set's
     loop positions form a permutation, no loop runs more iterations than the
-    hardware allows, and the buffers fit in memory.
+    hardware allows, the buffers fit in memory, and the iterations of each
+    ktdf.parallel divide evenly among its instances. The search keeps to the
+    same restrictions.
   }];
   let constructor = "::scheduler::createOptimizeLoopOrderAndTilingPass()";
   let options = [
@@ -795,7 +798,20 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
            "loop positions included (tests, debugging)">,
     Option<"maxTripCount", "max-trip-count", "int64_t", /*default=*/"0",
            "Test only: the largest trip count a loop may have, in place of "
-           "the device's limit (0: use the device's)">
+           "the device's limit (0: use the device's)">,
+    Option<"maxEvaluations", "max-evaluations", "uint64_t",
+           /*default=*/"10000",
+           "The most candidates of a program the search evaluates with the "
+           "cost model, and the most it checks for a legal start point">,
+    Option<"costModel", "cost-model", "std::string", /*default=*/"\"dummy\"",
+           "The cost model: 'dummy', which keeps the start point, or, for "
+           "tests only, 'synthetic', whose cost is the distance from "
+           "synthetic-target">,
+    ListOption<"syntheticTarget", "synthetic-target", "int64_t",
+           "Test only: the target of the synthetic cost model, given like "
+           "assignment">,
+    Option<"dumpSearch", "dump-search", "bool", /*default=*/"false",
+           "Print each step of the search of each program to stderr">
   ];
   let dependentDialects = [
     "mlir::arith::ArithDialect",

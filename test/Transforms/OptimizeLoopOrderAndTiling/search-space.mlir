@@ -1,6 +1,6 @@
-// RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling=dump-space -o /dev/null 2>&1 | FileCheck %s --check-prefix=DBA
-// RUN: dataflow-scheduler-opt %S/Inputs/opaque_to_dfir.mlir -optimize-loop-order-and-tiling=dump-space -o /dev/null 2>&1 | FileCheck %s --check-prefix=OPAQUE
-// RUN: dataflow-scheduler-opt %s -optimize-loop-order-and-tiling=dump-space -o /dev/null 2>&1 | FileCheck %s --check-prefix=SMALL
+// RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=DBA
+// RUN: dataflow-scheduler-opt %S/Inputs/opaque_to_dfir.mlir -optimize-loop-order-and-tiling -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=OPAQUE
+// RUN: dataflow-scheduler-opt %s -optimize-loop-order-and-tiling -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=SMALL
 
 // The search space of the input of the pass in the -ktir-to-dfir pipeline.
 // A tile size takes the values that divide the loop it tiles. The loop

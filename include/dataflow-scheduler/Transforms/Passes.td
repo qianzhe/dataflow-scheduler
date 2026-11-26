@@ -779,7 +779,9 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
     the modules directly nested in it) from its ktdf.tiling.reserve_size ops, and fails
     if a symbol is of a form it does not support. A program tiled by the
     fallback tiling, whose tile sizes have no ktdf.tiling.derive_size, is
-    reported in the debug log instead.
+    reported in the debug log instead. The debug log
+    (-debug-only=optimize-loop-order-and-tiling) also shows the search space
+    of each program and every step of its search.
 
     With `assignment`, the given values are applied instead, after checking
     that they are legal: each tile size is in its search space, each set's
@@ -790,8 +792,6 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
   }];
   let constructor = "::scheduler::createOptimizeLoopOrderAndTilingPass()";
   let options = [
-    Option<"dumpSpace", "dump-space", "bool", /*default=*/"false",
-           "Print the search space of each program to stderr">,
     ListOption<"assignment", "assignment", "int64_t",
            "Values to apply instead of searching, one per "
            "ktdf.tiling.reserve_size of the tuned programs in pre-order, "
@@ -809,9 +809,7 @@ def OptimizeLoopOrderAndTilingPass : Pass<"optimize-loop-order-and-tiling", "mli
            "synthetic-target">,
     ListOption<"syntheticTarget", "synthetic-target", "int64_t",
            "Test only: the target of the synthetic cost model, given like "
-           "assignment">,
-    Option<"dumpSearch", "dump-search", "bool", /*default=*/"false",
-           "Print each step of the search of each program to stderr">
+           "assignment">
   ];
   let dependentDialects = [
     "mlir::arith::ArithDialect",

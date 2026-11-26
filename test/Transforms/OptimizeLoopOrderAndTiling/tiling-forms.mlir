@@ -1,4 +1,4 @@
-// RUN: dataflow-scheduler-opt %s -tile-scf-for-loops="fallback-scf-tiling=true" | dataflow-scheduler-opt -optimize-loop-order-and-tiling=dump-space -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=FALLBACK
+// RUN: dataflow-scheduler-opt %s -tile-scf-for-loops="fallback-scf-tiling=true" | dataflow-scheduler-opt -optimize-loop-order-and-tiling -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=FALLBACK
 // RUN: dataflow-scheduler-opt %s -tile-scf-for-loops | dataflow-scheduler-opt -tile-scf-for-loops | not dataflow-scheduler-opt -optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=MULTI
 
 // The tile sizes as -tile-scf-for-loops leaves them, other than with the
@@ -7,7 +7,6 @@
 // The fallback tiling steps the loop by the tile size and has no
 // ktdf.tiling.derive_size. The program is left alone, which is not an error.
 // FALLBACK: [optimize-loop-order-and-tiling {{.*}}] skipping program <root>: a tile size has no ktdf.tiling.derive_size, as with the fallback tiling
-// FALLBACK: search space of program <root>: skipped: a tile size has no ktdf.tiling.derive_size
 
 // Tiling twice tiles each tile again, with tile sizes whose values would have
 // to divide those of the first ones.

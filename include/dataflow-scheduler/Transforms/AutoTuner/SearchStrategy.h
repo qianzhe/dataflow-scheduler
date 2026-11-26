@@ -59,9 +59,9 @@ class SearchStrategy {
 /// the first is taken.
 class GreedyDescent : public SearchStrategy {
  public:
-  /// With `trace`, each step is printed to it.
-  GreedyDescent(uint64_t max_checks, llvm::raw_ostream* trace)
-      : max_checks_(max_checks), trace_(trace) {}
+  /// Each step is traced in the debug log (-debug-only=
+  /// optimize-loop-order-and-tiling).
+  explicit GreedyDescent(uint64_t max_checks) : max_checks_(max_checks) {}
 
   mlir::FailureOr<Candidate> search(const SearchSpace& space,
                                     const RestrictionSet& restrictions,
@@ -69,7 +69,6 @@ class GreedyDescent : public SearchStrategy {
 
  private:
   uint64_t max_checks_;
-  llvm::raw_ostream* trace_;
 };
 
 }  // namespace scheduler::autotuner

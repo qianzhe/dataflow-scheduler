@@ -41,6 +41,7 @@
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/Support/Debug.h"
 #include "llvm/Support/DebugLog.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
@@ -205,14 +206,11 @@ struct OptimizeLoopOrderAndTilingPass
       if (extraction->skip_reason)
         LDBG() << "skipping program " << name << ": "
                << *extraction->skip_reason;
-      if (dumpSpace) {
-        if (extraction->skip_reason) {
-          llvm::errs() << "search space of program " << name
-                       << ": skipped: " << *extraction->skip_reason << "\n";
-        } else if (!extraction->space.empty()) {
-          llvm::errs() << "search space of program " << name << ":\n";
-          extraction->space.print(llvm::errs());
-        }
+      if (!extraction->skip_reason && !extraction->space.empty()) {
+        LLVM_DEBUG({
+          llvm::dbgs() << "search space of program " << name << ":\n";
+          extraction->space.print(llvm::dbgs());
+        });
       }
       if (extraction->skip_reason || extraction->space.empty())
         spaces.push_back(std::nullopt);
@@ -345,11 +343,10 @@ struct OptimizeLoopOrderAndTilingPass
       model = std::make_unique<autotuner::DummyCostModel>();
     autotuner::CandidateEvaluator evaluator(*model, program, space,
                                             maxEvaluations);
-    autotuner::GreedyDescent strategy(maxEvaluations,
-                                      dumpSearch ? &llvm::errs() : nullptr);
+    autotuner::GreedyDescent strategy(maxEvaluations);
 
     std::string name = autotuner::getProgramName(program);
-    if (dumpSearch) llvm::errs() << "search of program " << name << ":\n";
+    LLVM_DEBUG(llvm::dbgs() << "search of program " << name << ":\n");
     FailureOr<autotuner::Candidate> best =
         strategy.search(space, restrictions, evaluator);
     if (failed(best)) {
@@ -361,12 +358,12 @@ struct OptimizeLoopOrderAndTilingPass
                        "satisfy");
       return failure();
     }
-    if (dumpSearch) {
-      llvm::errs() << "  result: ";
-      autotuner::printCandidate(space, *best, llvm::errs());
-      llvm::errs() << " after " << evaluator.getNumEvaluations()
+    LLVM_DEBUG({
+      llvm::dbgs() << "  result: ";
+      autotuner::printCandidate(space, *best, llvm::dbgs());
+      llvm::dbgs() << " after " << evaluator.getNumEvaluations()
                    << " evaluations\n";
-    }
+    });
     return best;
   }
 

@@ -20,6 +20,7 @@
 
 #include <utility>
 
+#include "llvm/Support/Debug.h"
 #include "llvm/Support/DebugLog.h"
 
 #define DEBUG_TYPE "optimize-loop-order-and-tiling"
@@ -76,15 +77,16 @@ FailureOr<Candidate> GreedyDescent::search(const SearchSpace& space,
   const CostModel& model = evaluator.getModel();
   auto print = [&](StringRef what, const Candidate& candidate,
                    std::optional<Cost> cost) {
-    if (!trace_) return;
-    *trace_ << "  " << what << ": ";
-    printCandidate(space, candidate, *trace_);
-    *trace_ << ", cost ";
-    if (cost)
-      model.print(*cost, *trace_);
-    else
-      *trace_ << "not evaluated";
-    *trace_ << "\n";
+    LLVM_DEBUG({
+      llvm::dbgs() << "  " << what << ": ";
+      printCandidate(space, candidate, llvm::dbgs());
+      llvm::dbgs() << ", cost ";
+      if (cost)
+        model.print(*cost, llvm::dbgs());
+      else
+        llvm::dbgs() << "not evaluated";
+      llvm::dbgs() << "\n";
+    });
   };
 
   // The start point, or else the first legal one of the scan.
@@ -103,7 +105,7 @@ FailureOr<Candidate> GreedyDescent::search(const SearchSpace& space,
   std::optional<Cost> current_cost = evaluator.evaluate(current);
   print(num_checks == 1 ? "start" : "start (scanned)", current, current_cost);
   if (!current_cost) {
-    if (trace_) *trace_ << "  stop: evaluation budget spent\n";
+    LLVM_DEBUG(llvm::dbgs() << "  stop: evaluation budget spent\n");
     return current;
   }
 
@@ -124,17 +126,17 @@ FailureOr<Candidate> GreedyDescent::search(const SearchSpace& space,
       }
     }
     if (!best || !evaluator.isBetter(*best_cost, *current_cost)) {
-      if (trace_)
-        *trace_ << "  stop: "
-                << (cut ? "evaluation budget spent" : "no better neighbor")
-                << "\n";
+      LLVM_DEBUG(llvm::dbgs()
+                 << "  stop: "
+                 << (cut ? "evaluation budget spent" : "no better neighbor")
+                 << "\n");
       break;
     }
     current = std::move(*best);
     current_cost = best_cost;
     print("move", current, current_cost);
     if (evaluator.isExhausted()) {
-      if (trace_) *trace_ << "  stop: evaluation budget spent\n";
+      LLVM_DEBUG(llvm::dbgs() << "  stop: evaluation budget spent\n");
       break;
     }
   }

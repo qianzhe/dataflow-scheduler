@@ -5,16 +5,18 @@
 // is given the value 4, and loops may run at most 100 iterations.
 
 // The tile loop runs 1024 / 4 = 256 iterations. The loop over one tile runs 4.
+// The trip count depends on the tile size alone, so 4 is pruned, and the error
+// says why. (A trip count that needs other symbols too is checked per
+// candidate: see assignment.mlir.)
 module {
   module @trip_count {
-    // expected-note @-1 {{in program @trip_count}}
     func.func @trip_count() {
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
       %c1024 = arith.constant 1024 : index
+      // expected-error @+1 {{auto-tuner: the assignment gives the tile size 4, which the restriction 'loop trip count' rules out: a loop would run 256 iterations, more than the limit of 100}}
       %t = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 1 : index} : index
       %n = arith.ceildivui %c1024, %t : index
-      // expected-error @+1 {{auto-tuner: the assignment does not satisfy the restriction 'loop trip count': this loop runs 256 iterations, more than the limit of 100}}
       scf.for %i = %c0 to %n step %c1 {
         %s = ktdf.tiling.derive_size [%i : %t], total_size = %c1024 : index
         scf.for %j = %c0 to %s step %c1 {

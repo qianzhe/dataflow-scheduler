@@ -20,8 +20,10 @@
 // program, and the values each may take.
 //
 // There are two kinds of symbol. A tile size tiles one loop of N iterations
-// and may take any value T with min_value <= T <= N, T divisible by its
-// divisibility, and T dividing N, so that every tile has the same size. A loop
+// and may take any value T with min_value <= T <= N and T divisible by its
+// divisibility; the restrictions then prune those values (see
+// pruneDomains() in Restrictions.h), first to the T that divide N, so that
+// every tile has the same size. A loop
 // position, created by -symbolize-loop-order-and-data-transfer, is one of the
 // k positions of a set of loops that can be put in any order; together they
 // take the values of a permutation of 0..k-1.
@@ -44,13 +46,26 @@
 
 namespace scheduler::autotuner {
 
+/// A value of a tile size that a restriction rules out on its own.
+struct PrunedValue {
+  int64_t value;
+  /// The name of the restriction, and why it rules the value out.
+  std::string restriction;
+  std::string reason;
+};
+
 /// A tile size symbol and the values it may take.
 struct TileVar {
   mlir::ktdf::TilingReserveSizeOp op;
   /// N, the number of iterations of the loop the symbol tiles.
   int64_t extent;
   /// The values the symbol may take, in ascending order. Never empty.
+  /// Extraction gives those its reserve_size allows; pruning removes those a
+  /// restriction rules out on its own.
   llvm::SmallVector<int64_t> values;
+  /// The values pruning removed, by restriction in the order of the
+  /// restrictions, each in ascending order.
+  llvm::SmallVector<PrunedValue> pruned;
 };
 
 /// The loop position symbols of one set of loops that can be put in any

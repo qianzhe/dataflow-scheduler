@@ -122,20 +122,19 @@ FailureOr<TileVar> buildTileVar(ktdf::TilingReserveSizeOp op,
     return failure();
   }
 
-  // The values allowed by the symbol, which are those resolveSymbols()
-  // accepts, that also divide N, so that all tiles have the same size.
+  // The values the symbol allows, which are those resolveSymbols() accepts,
+  // up to N. The restrictions prune them later.
   int64_t min_value = op.getMinValue().getSExtValue();
   int64_t divisibility = op.getDivisibility().getSExtValue();
-  TileVar var{op, *extent, {}};
+  TileVar var{op, *extent, {}, {}};
   for (int64_t value = std::max<int64_t>(min_value, 1); value <= *extent;
        ++value) {
     if (divisibility > 1 && value % divisibility != 0) continue;
-    if (*extent % value != 0) continue;
     var.values.push_back(value);
   }
   if (var.values.empty()) {
-    op.emitError() << "auto-tuner: no tile size divides the " << *extent
-                   << " iterations of the loop with min_value " << min_value
+    op.emitError() << "auto-tuner: no tile size of the " << *extent
+                   << " iterations of the loop has min_value " << min_value
                    << " and divisibility " << divisibility;
     return failure();
   }
@@ -201,13 +200,38 @@ uint64_t SearchSpace::getNumOrderPoints() const {
 }
 
 void SearchSpace::print(llvm::raw_ostream& os) const {
+  // Prints `values`, eliding all but the first few of a long list.
+  auto printValues = [&](ArrayRef<int64_t> values) {
+    constexpr size_t kMaxPrinted = 8;
+    os << "[";
+    llvm::interleaveComma(values.take_front(kMaxPrinted), os);
+    if (values.size() > kMaxPrinted)
+      os << ", ... " << values.size() << " values";
+    os << "]";
+  };
   for (auto [index, tile] : llvm::enumerate(tiles)) {
     ktdf::TilingReserveSizeOp op = tile.op;
     os << "  tile " << index << ": extent " << tile.extent << ", min_value "
        << op.getMinValue().getSExtValue() << ", divisibility "
-       << op.getDivisibility().getSExtValue() << ", values [";
-    llvm::interleaveComma(tile.values, os);
-    os << "]\n";
+       << op.getDivisibility().getSExtValue() << ", values ";
+    printValues(tile.values);
+    // The pruned values, by restriction.
+    llvm::SmallVector<std::pair<StringRef, llvm::SmallVector<int64_t>>> by;
+    for (const PrunedValue& pruned : tile.pruned) {
+      auto* it = llvm::find_if(by, [&](const auto& entry) {
+        return entry.first == pruned.restriction;
+      });
+      if (it == by.end()) {
+        by.push_back({pruned.restriction, {}});
+        it = std::prev(by.end());
+      }
+      it->second.push_back(pruned.value);
+    }
+    for (const auto& [restriction, values] : by) {
+      os << "; pruned by '" << restriction << "': ";
+      printValues(values);
+    }
+    os << "\n";
   }
   for (auto [index, group] : llvm::enumerate(orders))
     os << "  order " << index << ": " << group.size() << " loops\n";

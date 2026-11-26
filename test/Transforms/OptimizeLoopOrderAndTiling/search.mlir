@@ -7,13 +7,14 @@
 // target unless a restriction is in the way.
 
 // On dual_broadcast_add (tiles Tb, Ti, Tj of 8, 256 and 64, then the loop
-// positions), the start point Ti = 1 leaves the parallel loop over the rows of
-// a tile, which is split across 2 instances, 1 row, so the scan moves on to
-// Ti = 2. The dummy cost model keeps that start point: it evaluates the start
-// and its 7 legal neighbors (Ti = 1 is not) and finds none better.
+// positions), Ti = 1 would leave the parallel loop over the rows of a tile,
+// which is split across 2 instances, 1 row, so it is pruned and the smallest
+// value of Ti is 2. The start point is legal with no scan. The dummy cost
+// model keeps it: it evaluates the start and its 7 neighbors and finds none
+// better.
 // RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUMMY
 // DUMMY:      search of program @local_schedule_0:
-// DUMMY-NEXT:   start (scanned): tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost -
+// DUMMY-NEXT:   start: tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost -
 // DUMMY-NEXT:   stop: no better neighbor
 // DUMMY-NEXT:   result: tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]] after 8 evaluations
 
@@ -25,7 +26,7 @@
 
 // The descent reaches a legal target, tile sizes first, then the orders.
 // RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="cost-model=synthetic synthetic-target=4,16,8,2,0,1,1,0,0,1" -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=TARGET
-// TARGET:      start (scanned): tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost 11
+// TARGET:      start: tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost 11
 // TARGET-NEXT: move: tiles [2, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost 10
 // TARGET:      move: tiles [4, 16, 8] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost 3
 // TARGET-NEXT: move: tiles [4, 16, 8] orders {{\[}}[0, 2, 1], [0, 1], [0, 1]], cost 2
@@ -48,11 +49,16 @@
 // TRIP:      move: tiles [1, 128, 8] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost 4
 // TRIP-NEXT: stop: no better neighbor
 
-// The scan for a legal start point counts against max-evaluations too: with 1,
-// only the start point is checked.
-// RUN: not dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="max-evaluations=1" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SCAN
-// SCAN: dual_broadcast_add.mlir:254:{{.*}}: error: auto-tuner: no legal candidate found; the start point does not satisfy the restriction 'parallel loop divides evenly': the upper bound 1 of this parallel loop is not a multiple of its 2 instances
-// SCAN: note: in program @local_schedule_0
+// With a budget of 1, only the start point is evaluated. It needs no scan, so
+// it is still found.
+// RUN: dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="max-evaluations=1" -debug-only=optimize-loop-order-and-tiling -o /dev/null 2>&1 | FileCheck %s --check-prefix=ONE
+// ONE:      start: tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]], cost -
+// ONE-NEXT: stop: evaluation budget spent
+// ONE-NEXT: result: tiles [1, 2, 1] orders {{\[}}[0, 1, 2], [0, 1], [0, 1]] after 1 evaluations
+
+// A synthetic target with a value pruning rules out is an error.
+// RUN: not dataflow-scheduler-opt %S/Inputs/dual_broadcast_add.mlir -optimize-loop-order-and-tiling="cost-model=synthetic synthetic-target=1,1,1,0,1,2,0,1,0,1" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PRUNED
+// PRUNED: error: auto-tuner: the synthetic-target gives the tile size 1, which the restriction 'parallel loop divides evenly' rules out: the upper bound 1 of a parallel loop would not be a multiple of its 2 instances
 
 // Two tile sizes of 8 iterations each, both with the target 4, in this file.
 // Moving either is as good, and the first in IR order is taken. Candidates

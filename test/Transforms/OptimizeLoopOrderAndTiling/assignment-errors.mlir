@@ -21,16 +21,35 @@ func.func @not_a_permutation() {
 
 // -----
 
-// A tile size has to divide the extent, so 4 is not legal for 6 iterations.
-func.func @tile_not_in_domain() {
+// A tile size has to divide the extent, so 4 is pruned for 6 iterations, and
+// the error says why.
+func.func @tile_pruned() {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %c6 = arith.constant 6 : index
-  // expected-error @+1 {{auto-tuner: the assignment gives the tile size 4, which is not one of its legal values [1, 2, 3, 6]}}
+  // expected-error @+1 {{auto-tuner: the assignment gives the tile size 4, which the restriction 'equal tile sizes' rules out: it does not divide the 6 iterations of the loop, so the last tile would be partial}}
   %t = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 1 : index} : index
   %n = arith.ceildivui %c6, %t : index
   scf.for %i = %c0 to %n step %c1 {
     %s = ktdf.tiling.derive_size [%i : %t], total_size = %c6 : index
+  }
+  %p0 = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 0 : index, scheduler.loop_order_depth = 0 : index} : index
+  %p1 = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 0 : index, scheduler.loop_order_depth = 1 : index} : index
+  return
+}
+
+// -----
+
+// A tile size of 3 iterations cannot be 4 at all.
+func.func @tile_not_in_domain() {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c3 = arith.constant 3 : index
+  // expected-error @+1 {{auto-tuner: the assignment gives the tile size 4, which is not one of its legal values [1, 3]}}
+  %t = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 1 : index} : index
+  %n = arith.ceildivui %c3, %t : index
+  scf.for %i = %c0 to %n step %c1 {
+    %s = ktdf.tiling.derive_size [%i : %t], total_size = %c3 : index
   }
   %p0 = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 0 : index, scheduler.loop_order_depth = 0 : index} : index
   %p1 = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 0 : index, scheduler.loop_order_depth = 1 : index} : index

@@ -328,6 +328,28 @@ std::optional<Violation> ProgramAllocations::allocate(
 }
 
 //===----------------------------------------------------------------------===//
+// EqualTileSizeRestriction
+//===----------------------------------------------------------------------===//
+
+std::optional<std::string> EqualTileSizeRestriction::excludes(
+    const TileVar& tile, int64_t value) const {
+  if (tile.extent % value == 0) return std::nullopt;
+  std::string reason;
+  llvm::raw_string_ostream os(reason);
+  os << "it does not divide the " << tile.extent
+     << " iterations of the loop, so the last tile would be partial";
+  return reason;
+}
+
+/// The assignment that gives `tile` the value `value`, and no other symbol
+/// any value. A value evaluated under it depends on `tile` alone.
+static Assignment getPartialAssignment(const TileVar& tile, int64_t value) {
+  Assignment assignment;
+  assignment[ktdf::TilingReserveSizeOp(tile.op).getResult()] = value;
+  return assignment;
+}
+
+//===----------------------------------------------------------------------===//
 // TripCountRestriction
 //===----------------------------------------------------------------------===//
 
@@ -376,6 +398,30 @@ std::optional<Violation> TripCountRestriction::check(
     os << "this loop runs " << trip_count
        << " iterations, more than the limit of " << max_trip_count_;
     return Violation{loop.getLoc(), std::move(message)};
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> TripCountRestriction::excludes(const TileVar& tile,
+                                                          int64_t value) const {
+  Assignment assignment = getPartialAssignment(tile, value);
+  SymbolicEvaluator evaluator(assignment);
+  for (scf::ForOp loop : loops_) {
+    // A bound that needs another symbol fails to evaluate, and is left to
+    // the check of each candidate.
+    FailureOr<int64_t> lower = evaluator.evaluate(loop.getLowerBound());
+    FailureOr<int64_t> upper = evaluator.evaluate(loop.getUpperBound());
+    FailureOr<int64_t> step = evaluator.evaluate(loop.getStep());
+    if (failed(lower) || failed(upper) || failed(step) || *step <= 0) continue;
+    int64_t trip_count =
+        *upper <= *lower ? 0 : (*upper - *lower - 1) / *step + 1;
+    if (trip_count <= max_trip_count_) continue;
+
+    std::string reason;
+    llvm::raw_string_ostream os(reason);
+    os << "a loop would run " << trip_count
+       << " iterations, more than the limit of " << max_trip_count_;
+    return reason;
   }
   return std::nullopt;
 }
@@ -432,6 +478,30 @@ std::optional<Violation> ParallelDistributionRestriction::check(
   return std::nullopt;
 }
 
+std::optional<std::string> ParallelDistributionRestriction::excludes(
+    const TileVar& tile, int64_t value) const {
+  Assignment assignment = getPartialAssignment(tile, value);
+  SymbolicEvaluator evaluator(assignment);
+  for (ktdf::ParallelOp loop : loops_) {
+    int64_t num_instances = loop.getNumInstances();
+    for (Value bound : loop.getUpperBounds()) {
+      // A bound that needs another symbol is left to the check of each
+      // candidate.
+      FailureOr<int64_t> upper = evaluator.evaluate(bound);
+      if (failed(upper)) continue;
+      if (num_instances > 0 && *upper % num_instances == 0) continue;
+
+      std::string reason;
+      llvm::raw_string_ostream os(reason);
+      os << "the upper bound " << *upper
+         << " of a parallel loop would not be a multiple of its "
+         << num_instances << " instances";
+      return reason;
+    }
+  }
+  return std::nullopt;
+}
+
 //===----------------------------------------------------------------------===//
 // makeRestrictions
 //===----------------------------------------------------------------------===//
@@ -441,6 +511,7 @@ FailureOr<RestrictionSet> makeRestrictions(ModuleOp program,
                                            const MemoryTracker* entry,
                                            ArrayRef<Operation*> allocs) {
   RestrictionSet restrictions;
+  restrictions.add(std::make_unique<EqualTileSizeRestriction>());
   if (std::optional<int64_t> limit = target.getMaxLoopTripCount()) {
     auto trip_count = TripCountRestriction::create(program, *limit);
     if (failed(trip_count)) return failure();
@@ -457,6 +528,61 @@ FailureOr<RestrictionSet> makeRestrictions(ModuleOp program,
         std::make_unique<MemoryRestriction>(std::move(*allocations), *entry));
   }
   return restrictions;
+}
+
+//===----------------------------------------------------------------------===//
+// pruneDomains
+//===----------------------------------------------------------------------===//
+
+LogicalResult pruneDomains(SearchSpace& space,
+                           const RestrictionSet& restrictions) {
+  ArrayRef<std::unique_ptr<Restriction>> list = restrictions.getRestrictions();
+  for (TileVar& tile : space.tiles) {
+    llvm::SmallVector<int64_t> kept;
+    // The pruned values of each restriction, in ascending order.
+    llvm::SmallVector<llvm::SmallVector<PrunedValue>> pruned(list.size());
+    for (int64_t value : tile.values) {
+      bool excluded = false;
+      for (auto [index, restriction] : llvm::enumerate(list)) {
+        if (std::optional<std::string> reason =
+                restriction->excludes(tile, value)) {
+          pruned[index].push_back(
+              {value, restriction->name().str(), std::move(*reason)});
+          excluded = true;
+          break;
+        }
+      }
+      if (!excluded) kept.push_back(value);
+    }
+    tile.values = std::move(kept);
+    for (auto& values : pruned)
+      for (PrunedValue& value : values) tile.pruned.push_back(std::move(value));
+    if (!tile.values.empty()) continue;
+
+    // Say how many values each restriction ruled out, in restriction order.
+    InFlightDiagnostic diag =
+        ktdf::TilingReserveSizeOp(tile.op).emitError()
+        << "auto-tuner: no tile size of the " << tile.extent
+        << " iterations of the loop satisfies the restrictions:";
+    llvm::SmallVector<std::pair<StringRef, unsigned>> counts;
+    for (const std::unique_ptr<Restriction>& restriction :
+         restrictions.getRestrictions()) {
+      auto count = llvm::count_if(tile.pruned, [&](const PrunedValue& entry) {
+        return entry.restriction == restriction->name();
+      });
+      if (count > 0)
+        counts.push_back({restriction->name(), static_cast<unsigned>(count)});
+    }
+    llvm::interleave(
+        counts,
+        [&](const auto& entry) {
+          diag << " '" << entry.first << "' rules out " << entry.second
+               << (entry.second == 1 ? " value" : " values");
+        },
+        [&] { diag << ";"; });
+    return failure();
+  }
+  return success();
 }
 
 }  // namespace scheduler::autotuner

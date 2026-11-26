@@ -37,13 +37,14 @@ func.func @dynamic_extent(%extent: index) {
 
 // -----
 
-// Of the divisors 1, 2, 4 and 8 of 8, none is a multiple of 3 that is at least 3.
+// No value from 3 to 8 is a multiple of 9. (When some are, but none divides 8,
+// the restrictions prune them all: see prune.mlir.)
 func.func @no_tile_size() {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %c8 = arith.constant 8 : index
-  // expected-error @+1 {{auto-tuner: no tile size divides the 8 iterations of the loop with min_value 3 and divisibility 3}}
-  %t = ktdf.tiling.reserve_size {divisibility = 3 : index, min_value = 3 : index} : index
+  // expected-error @+1 {{auto-tuner: no tile size of the 8 iterations of the loop has min_value 3 and divisibility 9}}
+  %t = ktdf.tiling.reserve_size {divisibility = 9 : index, min_value = 3 : index} : index
   %n = arith.ceildivui %c8, %t : index
   scf.for %i = %c0 to %n step %c1 {
     %s = ktdf.tiling.derive_size [%i : %t], total_size = %c8 : index

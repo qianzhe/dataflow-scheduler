@@ -105,15 +105,14 @@ static LogicalResult resolveSymbols(
 
 namespace autotuner = scheduler::autotuner;
 
-/// Turns the values of the `option` option (`assignment` or
-/// `synthetic-target`) into a candidate for each tuned program, i.e. each
-/// program with a search space. The values are one per symbol of the tuned
-/// programs, in pre-order of the whole module. Emits an error and fails if they
-/// do not fit the search spaces.
-static FailureOr<SmallVector<std::optional<autotuner::Candidate>>>
-parseCandidates(ModuleOp module, ArrayRef<ModuleOp> programs,
-                ArrayRef<std::optional<autotuner::SearchSpace>> spaces,
-                ArrayRef<int64_t> values, StringRef option) {
+/// The values of the `option` option (`assignment` or `synthetic-target`),
+/// by symbol. They are one per symbol of the tuned programs, i.e. of the
+/// programs with a search space, in pre-order of the whole module. Emits an
+/// error and fails if their number does not match.
+static FailureOr<llvm::DenseMap<Operation*, int64_t>> collectGivenValues(
+    ModuleOp module, ArrayRef<ModuleOp> programs,
+    ArrayRef<std::optional<autotuner::SearchSpace>> spaces,
+    ArrayRef<int64_t> values, StringRef option) {
   llvm::DenseSet<Operation*> tuned;
   for (auto [program, space] : llvm::zip_equal(programs, spaces))
     if (space) tuned.insert(program);
@@ -131,55 +130,65 @@ parseCandidates(ModuleOp module, ArrayRef<ModuleOp> programs,
   llvm::DenseMap<Operation*, int64_t> value_of;
   for (auto [symbol, value] : llvm::zip_equal(symbols, values))
     value_of[symbol] = value;
+  return value_of;
+}
 
-  SmallVector<std::optional<autotuner::Candidate>> candidates;
-  for (const std::optional<autotuner::SearchSpace>& space : spaces) {
-    if (!space) {
-      candidates.push_back(std::nullopt);
+/// The candidate of `space` that `value_of` gives, from the `option` option.
+/// Emits an error and fails if a value is not in the search space, saying
+/// why when a restriction pruned it.
+static FailureOr<autotuner::Candidate> makeCandidate(
+    const autotuner::SearchSpace& space,
+    const llvm::DenseMap<Operation*, int64_t>& value_of, StringRef option) {
+  autotuner::Candidate candidate;
+  for (const autotuner::TileVar& tile : space.tiles) {
+    int64_t value = value_of.lookup(tile.op);
+    const auto* it = llvm::find(tile.values, value);
+    if (it != tile.values.end()) {
+      candidate.tile_indices.push_back(it - tile.values.begin());
       continue;
     }
-    autotuner::Candidate candidate;
-    for (const autotuner::TileVar& tile : space->tiles) {
-      int64_t value = value_of.lookup(tile.op);
-      const auto* it = llvm::find(tile.values, value);
-      if (it == tile.values.end()) {
-        InFlightDiagnostic diag = ktdf::TilingReserveSizeOp(tile.op).emitError()
-                                  << "auto-tuner: the " << option
-                                  << " gives the tile size " << value
-                                  << ", which is not one of its legal values [";
-        llvm::interleaveComma(tile.values, diag);
-        diag << "]";
-        return failure();
-      }
-      candidate.tile_indices.push_back(it - tile.values.begin());
+    InFlightDiagnostic diag = ktdf::TilingReserveSizeOp(tile.op).emitError()
+                              << "auto-tuner: the " << option
+                              << " gives the tile size " << value;
+    const auto* pruned =
+        llvm::find_if(tile.pruned, [&](const autotuner::PrunedValue& entry) {
+          return entry.value == value;
+        });
+    if (pruned != tile.pruned.end()) {
+      diag << ", which the restriction '" << pruned->restriction
+           << "' rules out: " << pruned->reason;
+    } else {
+      diag << ", which is not one of its legal values [";
+      llvm::interleaveComma(tile.values, diag);
+      diag << "]";
     }
-    for (const autotuner::OrderGroup& group : space->orders) {
-      SmallVector<int64_t> order = llvm::map_to_vector(
-          group.positions, [&](ktdf::TilingReserveSizeOp position) {
-            return value_of.lookup(position);
-          });
-      SmallVector<bool> seen(group.size(), false);
-      bool is_permutation = llvm::all_of(order, [&](int64_t value) {
-        if (value < 0 || value >= static_cast<int64_t>(group.size()) ||
-            seen[value])
-          return false;
-        return seen[value] = true;
-      });
-      if (!is_permutation) {
-        InFlightDiagnostic diag =
-            ktdf::TilingReserveSizeOp(group.positions.front()).emitError()
-            << "auto-tuner: the " << option
-            << " gives the loop positions of this set the values [";
-        llvm::interleaveComma(order, diag);
-        diag << "], which are not a permutation of 0.." << group.size() - 1;
-        return failure();
-      }
-      candidate.orders.push_back(llvm::map_to_vector(
-          order, [](int64_t value) { return static_cast<unsigned>(value); }));
-    }
-    candidates.push_back(std::move(candidate));
+    return failure();
   }
-  return candidates;
+  for (const autotuner::OrderGroup& group : space.orders) {
+    SmallVector<int64_t> order = llvm::map_to_vector(
+        group.positions, [&](ktdf::TilingReserveSizeOp position) {
+          return value_of.lookup(position);
+        });
+    SmallVector<bool> seen(group.size(), false);
+    bool is_permutation = llvm::all_of(order, [&](int64_t value) {
+      if (value < 0 || value >= static_cast<int64_t>(group.size()) ||
+          seen[value])
+        return false;
+      return seen[value] = true;
+    });
+    if (!is_permutation) {
+      InFlightDiagnostic diag =
+          ktdf::TilingReserveSizeOp(group.positions.front()).emitError()
+          << "auto-tuner: the " << option
+          << " gives the loop positions of this set the values [";
+      llvm::interleaveComma(order, diag);
+      diag << "], which are not a permutation of 0.." << group.size() - 1;
+      return failure();
+    }
+    candidate.orders.push_back(llvm::map_to_vector(
+        order, [](int64_t value) { return static_cast<unsigned>(value); }));
+  }
+  return candidate;
 }
 
 struct OptimizeLoopOrderAndTilingPass
@@ -206,12 +215,6 @@ struct OptimizeLoopOrderAndTilingPass
       if (extraction->skip_reason)
         LDBG() << "skipping program " << name << ": "
                << *extraction->skip_reason;
-      if (!extraction->skip_reason && !extraction->space.empty()) {
-        LLVM_DEBUG({
-          llvm::dbgs() << "search space of program " << name << ":\n";
-          extraction->space.print(llvm::dbgs());
-        });
-      }
       if (extraction->skip_reason || extraction->space.empty())
         spaces.push_back(std::nullopt);
       else
@@ -229,23 +232,24 @@ struct OptimizeLoopOrderAndTilingPass
   /// that is not tuned is left alone.
   LogicalResult tunePrograms(
       ModuleOp module, ArrayRef<ModuleOp> programs,
-      ArrayRef<std::optional<autotuner::SearchSpace>> spaces) {
-    // The given values, if any.
-    SmallVector<std::optional<autotuner::Candidate>> given(programs.size());
+      MutableArrayRef<std::optional<autotuner::SearchSpace>> spaces) {
+    // The given values, if any. They become candidates once each program's
+    // search space is pruned.
+    std::optional<llvm::DenseMap<Operation*, int64_t>> given;
     if (!assignment.empty()) {
-      auto candidates =
-          parseCandidates(module, programs, spaces, assignment, "assignment");
-      if (failed(candidates)) return failure();
-      given = std::move(*candidates);
+      auto values = collectGivenValues(module, programs, spaces, assignment,
+                                       "assignment");
+      if (failed(values)) return failure();
+      given = std::move(*values);
     }
 
     // The targets of the test-only synthetic cost model.
-    SmallVector<std::optional<autotuner::Candidate>> targets(programs.size());
+    std::optional<llvm::DenseMap<Operation*, int64_t>> targets;
     if (costModel == "synthetic") {
-      auto candidates = parseCandidates(module, programs, spaces,
-                                        syntheticTarget, "synthetic-target");
-      if (failed(candidates)) return failure();
-      targets = std::move(*candidates);
+      auto values = collectGivenValues(module, programs, spaces,
+                                       syntheticTarget, "synthetic-target");
+      if (failed(values)) return failure();
+      targets = std::move(*values);
     } else if (costModel != "dummy") {
       module.emitError() << "auto-tuner: unknown cost-model '" << costModel
                          << "', expected 'dummy' or 'synthetic'";
@@ -283,9 +287,8 @@ struct OptimizeLoopOrderAndTilingPass
     // The programs run in order, so each starts from what the ones before it
     // left in memory.
     llvm::DenseMap<Value, int64_t> symbolValues;
-    for (auto [program, space, given_candidate, synthetic_target,
-               program_allocs] :
-         llvm::zip_equal(programs, spaces, given, targets, allocs)) {
+    for (auto [program, space, program_allocs] :
+         llvm::zip_equal(programs, spaces, allocs)) {
       ModuleOp program_op = program;
       if (memory)
         scheduler::enterProgram(*memory, *memory_tree, program_allocs);
@@ -298,14 +301,35 @@ struct OptimizeLoopOrderAndTilingPass
                                         program_allocs);
         if (failed(restrictions)) return failure();
 
+        // What a restriction rules out about one tile size on its own never
+        // enters the search space.
+        if (failed(autotuner::pruneDomains(*space, *restrictions)))
+          return failure();
+        LLVM_DEBUG({
+          llvm::dbgs() << "search space of program "
+                       << autotuner::getProgramName(program_op) << ":\n";
+          space->print(llvm::dbgs());
+        });
+
+        std::optional<autotuner::Candidate> synthetic_target;
+        if (targets) {
+          FailureOr<autotuner::Candidate> target_candidate =
+              makeCandidate(*space, *targets, "synthetic-target");
+          if (failed(target_candidate)) return failure();
+          synthetic_target = std::move(*target_candidate);
+        }
+
         autotuner::Candidate chosen;
-        if (given_candidate) {
+        if (given) {
+          FailureOr<autotuner::Candidate> given_candidate =
+              makeCandidate(*space, *given, "assignment");
+          if (failed(given_candidate)) return failure();
           auto violations =
               restrictions->check(given_candidate->toAssignment(*space));
           reportViolations(program_op, violations,
                            "the assignment does not satisfy");
           if (!violations.empty()) return failure();
-          chosen = *given_candidate;
+          chosen = std::move(*given_candidate);
         } else {
           FailureOr<autotuner::Candidate> found =
               search(program_op, *space, *restrictions, synthetic_target);

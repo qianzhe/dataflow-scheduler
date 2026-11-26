@@ -17,9 +17,14 @@
 //===----------------------------------------------------------------------===//
 //
 // The restrictions a candidate of the auto-tuner has to satisfy beyond those
-// its search space builds in: every loop runs no more iterations than the
-// hardware allows (R5), the buffers fit in memory (R6), and the iterations of
-// a parallel loop divide evenly among its instances (R7).
+// its reserve_size ops give: every tile has the same size (R3), every loop
+// runs no more iterations than the hardware allows (R5), the buffers fit in
+// memory (R6), and the iterations of a parallel loop divide evenly among its
+// instances (R7).
+//
+// What a restriction rules out about one tile size on its own is pruned from
+// that tile size's values before the search (pruneDomains()). The rest is
+// checked for each candidate.
 //
 //===----------------------------------------------------------------------===//
 
@@ -93,6 +98,14 @@ class Restriction {
   /// nullopt if `assignment` satisfies the restriction.
   [[nodiscard]] virtual std::optional<Violation> check(
       const Assignment& assignment) const = 0;
+
+  /// Why `value` of `tile` violates the restriction whatever the values of
+  /// the other symbols are. nullopt if it does not, or if that depends on
+  /// them. Only asked about values that the restrictions before it kept.
+  [[nodiscard]] virtual std::optional<std::string> excludes(
+      const TileVar& /*tile*/, int64_t /*value*/) const {
+    return std::nullopt;
+  }
 };
 
 /// The restrictions of one program.
@@ -106,6 +119,11 @@ class RestrictionSet {
   /// they were added. Empty if it satisfies all.
   [[nodiscard]] llvm::SmallVector<std::pair<const Restriction*, Violation>>
   check(const Assignment& assignment) const;
+
+  [[nodiscard]] llvm::ArrayRef<std::unique_ptr<Restriction>> getRestrictions()
+      const {
+    return restrictions_;
+  }
 
  private:
   llvm::SmallVector<std::unique_ptr<Restriction>> restrictions_;
@@ -148,6 +166,23 @@ class ProgramAllocations {
   llvm::SmallVector<Allocation> allocations_;
 };
 
+/// R3: every tile of a loop has the same size, i.e. no tile size leaves a
+/// partial last tile. It concerns each tile size on its own, so it is only
+/// ever pruned, never checked. The symbolic evaluator relies on it (a
+/// derive_size is its tile size), so it comes first.
+class EqualTileSizeRestriction : public Restriction {
+ public:
+  [[nodiscard]] llvm::StringRef name() const override {
+    return "equal tile sizes";
+  }
+  [[nodiscard]] std::optional<Violation> check(
+      const Assignment& /*assignment*/) const override {
+    return std::nullopt;
+  }
+  [[nodiscard]] std::optional<std::string> excludes(
+      const TileVar& tile, int64_t value) const override;
+};
+
 /// R5: every scf.for whose bounds depend on a symbol runs at most a given
 /// number of iterations.
 class TripCountRestriction : public Restriction {
@@ -162,6 +197,10 @@ class TripCountRestriction : public Restriction {
   }
   [[nodiscard]] std::optional<Violation> check(
       const Assignment& assignment) const override;
+  /// Rules out `value` if, with it, a loop whose trip count depends on `tile`
+  /// alone runs too many iterations.
+  [[nodiscard]] std::optional<std::string> excludes(
+      const TileVar& tile, int64_t value) const override;
 
  private:
   TripCountRestriction(llvm::SmallVector<mlir::scf::ForOp> loops,
@@ -187,6 +226,10 @@ class ParallelDistributionRestriction : public Restriction {
   }
   [[nodiscard]] std::optional<Violation> check(
       const Assignment& assignment) const override;
+  /// Rules out `value` if, with it, a parallel loop whose upper bound depends
+  /// on `tile` alone does not divide evenly.
+  [[nodiscard]] std::optional<std::string> excludes(
+      const TileVar& tile, int64_t value) const override;
 
   /// Whether there is no loop to check.
   [[nodiscard]] bool empty() const { return loops_.empty(); }
@@ -222,15 +265,22 @@ class MemoryRestriction : public Restriction {
   MemoryTracker entry_;
 };
 
-/// Makes the restrictions of `program`. `entry` is the state of memory on
-/// entry to the program, and `allocs` its allocations; R6 is left out when
-/// either is missing. R5 is left out when `target` has no trip-count limit,
-/// and R7 when no ktdf.parallel depends on a symbol.
+/// Makes the restrictions of `program`, R3 first. `entry` is the state of
+/// memory on entry to the program, and `allocs` its allocations; R6 is left
+/// out when either is missing. R5 is left out when `target` has no trip-count
+/// limit, and R7 when no ktdf.parallel depends on a symbol.
 /// Fails, with an error emitted, if a value a restriction needs cannot be
 /// evaluated.
 mlir::FailureOr<RestrictionSet> makeRestrictions(
     mlir::ModuleOp program, const TargetInfo& target,
     const MemoryTracker* entry, llvm::ArrayRef<mlir::Operation*> allocs);
+
+/// Removes from the values of each tile size of `space` those a restriction of
+/// `restrictions` rules out on its own, asking the restrictions in order and
+/// recording the first that rules a value out. Emits an error and fails if no
+/// value of a tile size is left.
+mlir::LogicalResult pruneDomains(SearchSpace& space,
+                                 const RestrictionSet& restrictions);
 
 }  // namespace scheduler::autotuner
 

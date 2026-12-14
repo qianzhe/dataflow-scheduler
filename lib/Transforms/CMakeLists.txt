@@ -19,6 +19,7 @@ add_dataflow_scheduler_library(DataflowSchedulerTransforms
     HoistInvariants.cpp
     IndirectAddrBufFillLegalization.cpp
     MaterializeRegisters.cpp
+    MulticastCreation.cpp
     NormalizeGridTo1D.cpp
     NormalizeSCFForLoops.cpp
     OrderFifoSlotsByUse.cpp

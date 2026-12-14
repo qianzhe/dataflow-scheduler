@@ -36,6 +36,34 @@ def PathExpansionPass : Pass<"path-expansion", "mlir::ModuleOp"> {
   let constructor = "::scheduler::createPathExpansionPass()";
 }
 
+def MulticastCreationPass : Pass<"multicast-creation", "mlir::ModuleOp"> {
+  let summary = "Make transfers that several compute tiles read identically multicast";
+  let description = [{
+    Finds `ktdf.data_transfer`s from global memory into per-core memory whose
+    source (address and shape) is the same on several compute tiles, and makes
+    them multicast. For each such transfer, the tiles of the function's `grid`
+    are grouped by their source. If every group has at least `min-group-size`
+    tiles, one `ktdf.construct_compute_tile_group` and one memory-to-core
+    `ktdf.construct_multicast_group` are inserted per group, and the groups
+    are set as the transfer's `multicast_info`. Otherwise the transfer is left
+    unchanged.
+
+    The pass is an optimization: every transfer it does not prove
+    multicast-able is left as it is. It runs right after path expansion,
+    where the global-to-per-core hop is an explicit transfer.
+
+    A per-core source of another core (a distributed memory view) that would
+    form groups is core-to-core multicast, which is not supported yet: the
+    pass fails with an error.
+  }];
+  let options = [
+    Option<"minGroupSize", "min-group-size", "unsigned", /*default=*/"2",
+           "Smallest number of tiles a multicast group may have">
+  ];
+  let dependentDialects = ["mlir::ktdf::KTDFDialect"];
+  let constructor = "::scheduler::createMulticastCreationPass()";
+}
+
 def NormalizeGridTo1DPass : Pass<"normalize-grid-to-1d", "mlir::ModuleOp"> {
   let summary = "Flatten N-D grids to 1-D and delinearize compute tile ids";
   let description = [{

@@ -22,6 +22,7 @@
 
 #include "dataflow-scheduler/Pipeline.h"
 
+#include <llvm/Support/CommandLine.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/Linalg/Passes.h>
 #include <mlir/IR/BuiltinOps.h>
@@ -36,6 +37,13 @@
 #include "dataflow-scheduler/Utils/SchedulerExtContext.h"
 
 using namespace scheduler;
+
+/// Multicast creation is an optimization, off until it is validated end to end.
+static llvm::cl::opt<bool> EnableMulticastCreation(
+    "enable-multicast-creation",
+    llvm::cl::desc("Make transfers that several compute tiles read "
+                   "identically multicast"),
+    llvm::cl::init(false));
 
 void scheduler::buildKTIRFrontendPipeline(
     mlir::OpPassManager& pm, const SchedulerExtContext& scheduler_ctx) {
@@ -91,6 +99,11 @@ void scheduler::buildSchedulerOptimizationPipeline(
   // memories that are relayed through FIFOs in one stage.
   pm.addPass(createFoldFifoRelayStagesPass());
   pm.addPass(createPathExpansionPass(scheduler_ctx));
+  // Right after path expansion, the hop from global into per-core memory is an
+  // explicit transfer: the one that becomes multicast.
+  if (EnableMulticastCreation) {
+    pm.addPass(createMulticastCreationPass(scheduler_ctx));
+  }
   // Path expansion materializes the stages and their units, which is what says
   // whether an indirect address buffer fill is on a memory its unit can read.
   pm.addPass(createIndirectAddrBufFillLegalizationPass());

@@ -44,6 +44,9 @@ std::unique_ptr<mlir::Pass> createStripMineSCFForLoopsPass();
 std::unique_ptr<mlir::Pass> createPathExpansionPass();
 std::unique_ptr<mlir::Pass> createPathExpansionPass(
     const SchedulerExtContext& scheduler_ctx);
+std::unique_ptr<mlir::Pass> createMulticastCreationPass();
+std::unique_ptr<mlir::Pass> createMulticastCreationPass(
+    const SchedulerExtContext& scheduler_ctx);
 std::unique_ptr<mlir::Pass> createNormalizeGridTo1DPass();
 
 std::unique_ptr<mlir::Pass> createParallelizeLoopsAcrossInstancesPass();

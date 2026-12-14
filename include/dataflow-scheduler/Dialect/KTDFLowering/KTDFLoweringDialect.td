@@ -48,6 +48,8 @@ def KTDFLowering_Dialect : Dialect {
       - Lowers ktdf_lowering operations to final dataflow IR
   }];
 
+  let dependentDialects = ["::mlir::ktdf::KTDFDialect"];
+
   let extraClassDeclaration = [{
     void registerOps();
   }];

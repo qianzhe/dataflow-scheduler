@@ -31,6 +31,8 @@ include "mlir/Interfaces/ControlFlowInterfaces.td"
 include "dataflow-scheduler/Dialect/KTDFLowering/KTDFLoweringDialect.td"
 include "dataflow-scheduler/Dialect/KTDF/KTDFEnums.td"
 include "dataflow-scheduler/Dialect/KTDF/KTDFAttributes.td"
+include "dataflow-scheduler/Dialect/KTDF/KTDFTypes.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
 
 class KTDFLowering_Op<string mnemonic, list<Trait> traits = []> :
     Op<KTDFLowering_Dialect, mnemonic, traits> {
@@ -119,6 +121,83 @@ def KTDFLowering_SignalOp : KTDFLowering_Op<"signal", []> {
   let extraClassDeclaration = [{
     /// Get the number of unit operands
     size_t getNumUnits() { return getUnits().size(); }
+  }];
+}
+
+def KTDFLowering_TilePointArrayAttr
+    : TypedArrayAttrBase<DenseI64ArrayAttr, "array of compute-tile points">;
+
+def KTDFLowering_ConstructMulticastGroupOp
+    : KTDFLowering_Op<"construct_multicast_group", [Pure]> {
+  let summary = "A self-contained multicast group (producer -> consumers)";
+  let description = [{
+    The `ktdf_lowering.construct_multicast_group` operation is the lowered form
+    of `ktdf.construct_multicast_group`. The compute-tile groups are folded
+    into attributes, so the op has no operands: it can be hoisted, cloned into
+    every program unit, and lowered without chasing definitions.
+
+    - `consumers`: the consumer compute tiles, one point each (flat core ids
+      after grid normalization, e.g. `[[0], [1], [2]]`);
+    - `producer` (optional): the single producer tile. Without it the group is
+      memory-to-core, with it core-to-core;
+    - `group_id`: the hardware group id, a non-negative integer. Groups with
+      the same producer and consumers share an id.
+
+    If the enclosing function has a `grid` attribute, every point must have
+    the grid's rank and lie inside the grid.
+
+    The result reuses `!ktdf.multicast_group`, so the op can feed the
+    `multicast_info` operands of `ktdf.data_transfer`.
+
+    Example:
+
+    ```mlir
+    // memory-to-core
+    %g0 = ktdf_lowering.construct_multicast_group<consumers = [[0], [1], [2], [3]]>
+            {group_id = 0 : i32} : !ktdf.multicast_group
+    // core-to-core
+    %g1 = ktdf_lowering.construct_multicast_group<producer = [0], consumers = [[2], [4]]>
+            {group_id = 1 : i32} : !ktdf.multicast_group
+    ```
+  }];
+
+  let arguments = (ins
+    OptionalAttr<DenseI64ArrayAttr>:$producer,
+    KTDFLowering_TilePointArrayAttr:$consumers,
+    ConfinedAttr<I32Attr, [IntNonNegative]>:$group_id
+  );
+  let results = (outs KTDF_MulticastGroupType:$result);
+
+  let assemblyFormat = [{
+    `<` custom<MulticastEndpoints>($producer, $consumers) `>`
+    attr-dict `:` type($result)
+  }];
+
+  let hasVerifier = 1;
+
+  let builders = [
+    OpBuilder<(ins "ArrayRef<SmallVector<int64_t>>":$consumers,
+      "int32_t":$group_id,
+      CArg<"std::optional<ArrayRef<int64_t>>", "std::nullopt">:$producer)>
+  ];
+
+  let extraClassDeclaration = [{
+    /// Returns true if the group has no producer: its data comes from memory.
+    bool isMemoryToComputeTile() { return !getProducer(); }
+
+    /// Returns the consumer points, in IR order.
+    SmallVector<SmallVector<int64_t>> getConsumerPoints();
+
+    /// Returns the `index`-th consumer point.
+    ArrayRef<int64_t> getConsumerPoint(unsigned index) {
+      return llvm::cast<DenseI64ArrayAttr>(getConsumers()[index]).asArrayRef();
+    }
+
+    /// Returns the number of consumers.
+    unsigned getNumConsumers() { return getConsumers().size(); }
+
+    /// Returns true if @p point is a consumer.
+    bool hasConsumer(ArrayRef<int64_t> point);
   }];
 }
 

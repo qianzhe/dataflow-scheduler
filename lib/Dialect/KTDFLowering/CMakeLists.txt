@@ -18,4 +18,5 @@ add_dataflow_scheduler_library(DataflowSchedulerKTDFLoweringDialect
   LINK_MLIR_LIBS
     MLIRIR
     MLIRControlFlowInterfaces
+    MLIRFunctionInterfaces
 )

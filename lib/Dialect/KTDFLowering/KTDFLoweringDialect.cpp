@@ -22,6 +22,8 @@
 
 #include "dataflow-scheduler/Dialect/KTDFLowering/KTDFLoweringDialect.h"
 
+#include "dataflow-scheduler/Dialect/KTDF/KTDFDialect.h"
+
 using namespace mlir;
 using namespace mlir::ktdf_lowering;
 

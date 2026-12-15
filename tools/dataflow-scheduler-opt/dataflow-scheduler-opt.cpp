@@ -21,23 +21,67 @@
 //===----------------------------------------------------------------------===//
 
 #include <llvm/Support/CommandLine.h>
+#include <llvm/Support/InitLLVM.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/ToolOutputFile.h>
 #include <mlir/IR/MLIRContext.h>
 #include <mlir/InitAllDialects.h>
 #include <mlir/InitAllExtensions.h>
 #include <mlir/InitAllPasses.h>
 #include <mlir/Pass/PassManager.h>
 #include <mlir/Pass/PassRegistry.h>
+#include <mlir/Support/FileUtilities.h>
 #include <mlir/Tools/mlir-opt/MlirOptMain.h>
 
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/Passes.h"
 #include "dataflow-scheduler/Dialect/KTDFArch/KTDFArchDialect.h"
 #include "dataflow-scheduler/Pipeline.h"
 #include "dataflow-scheduler/RegisterEverything.h"
+#include "dataflow-scheduler/Transforms/MulticastInvariant.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "dataflow-scheduler/Utils/SchedulerExtContext.h"
 #include "ktir/Dialect/SpyreOp/SpyreOpDialect.h"
 
 using namespace mlir;
+
+static llvm::cl::opt<bool> VerifyMulticastPreserved(
+    "verify-multicast-preserved",
+    llvm::cl::desc("Fail if a pass leaves a function with fewer "
+                   "multicast-carrying transfers than it found (debugging)"),
+    llvm::cl::init(false));
+
+/// MlirOptMain, with the multicast check added to the pass manager it builds.
+static auto mlirOptMainVerifyingMulticast(int argc, char** argv,
+                                          llvm::StringRef input_filename,
+                                          llvm::StringRef output_filename,
+                                          DialectRegistry& registry)
+    -> LogicalResult {
+  llvm::InitLLVM init_llvm(argc, argv);
+  MlirOptMainConfig config = MlirOptMainConfig::createFromCLOptions();
+  // The setup callback of `config` adds the passes given on the command line.
+  MlirOptMainConfig cl_config = config;
+  config.setPassPipelineSetupFn([cl_config](PassManager& pm) {
+    scheduler::addMulticastPreservedInstrumentation(pm);
+    return cl_config.setupPassPipeline(pm);
+  });
+
+  std::string error_message;
+  auto input = openInputFile(input_filename, &error_message);
+  if (!input) {
+    llvm::errs() << error_message << "\n";
+    return failure();
+  }
+  auto output = openOutputFile(output_filename, &error_message);
+  if (!output) {
+    llvm::errs() << error_message << "\n";
+    return failure();
+  }
+  if (failed(MlirOptMain(output->os(), std::move(input), registry, config))) {
+    return failure();
+  }
+  output->keep();
+  return success();
+}
 
 void registerPassPipelinesForScheduler() {
   static llvm::cl::opt<std::string> splitDFIROutputDir(
@@ -88,6 +132,12 @@ auto main(int argc, char** argv) -> int {
         context->getOrLoadDialect<spyreop::SpyreOpDialect>();
       });
 
-  return asMainReturnCode(MlirOptMain(
-      argc, argv, "DataflowScheduler modular optimizer driver\n", registry));
+  auto [input_filename, output_filename] = registerAndParseCLIOptions(
+      argc, argv, "DataflowScheduler modular optimizer driver\n", registry);
+  if (VerifyMulticastPreserved) {
+    return asMainReturnCode(mlirOptMainVerifyingMulticast(
+        argc, argv, input_filename, output_filename, registry));
+  }
+  return asMainReturnCode(
+      MlirOptMain(argc, argv, input_filename, output_filename, registry));
 }

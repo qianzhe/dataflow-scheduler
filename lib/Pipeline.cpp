@@ -178,6 +178,11 @@ void scheduler::buildDFIRBackendPipeline(
   // instance instead, which its lowering tracks as an scf.for.
   pm.addPass(mlir::ktdf::createStripMinePhasedParallelPass());
   pm.addPass(mlir::ktdf::createLoopIVAffineMulStrengthReductionPass());
+  // Give each multicast group its id, and put it where every program unit that
+  // uses it sees it. The lowering below carries the groups through.
+  if (EnableMulticastCreation) {
+    pm.addPass(createMulticastGroupAssignmentPass());
+  }
   pm.addPass(createKTDFToKTDFLoweringPass(scheduler_ctx));
 
   // Checkpoint 'post_lowering':

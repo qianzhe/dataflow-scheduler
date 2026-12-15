@@ -64,6 +64,32 @@ def MulticastCreationPass : Pass<"multicast-creation", "mlir::ModuleOp"> {
   let constructor = "::scheduler::createMulticastCreationPass()";
 }
 
+def MulticastGroupAssignmentPass
+    : Pass<"multicast-group-assignment", "mlir::ModuleOp"> {
+  let summary = "Give multicast groups their ids and place them for lowering";
+  let description = [{
+    Runs right before `ktdf-to-ktdflowering`, which carries its result through
+    untouched. Per function:
+
+    - checks that every `multicast_info` operand of a `ktdf.data_transfer` is
+      a `ktdf.construct_multicast_group`, and that the transfer is inside a
+      `ktdf.stage`;
+    - replaces each `ktdf.construct_multicast_group` with an operand-free
+      `ktdf_lowering.construct_multicast_group`s, with the points of its
+      compute-tile groups as attributes, and erases the compute-tile groups.
+      Groups with the same producer and the same set of consumers share a
+      `group_id`; the ids are dense from 0, in program order. A producer is
+      carried through, for the lowering to DFIR to reject;
+    - checks the number of ids against the device's limit on multicast groups
+      (there is none until `ktdf_arch` describes one);
+    - puts a copy of each group right before each transfer that uses it,
+      since the hardware (re)initialises a group's state for the transfer that
+      follows. Unused groups are erased.
+  }];
+  let dependentDialects = ["mlir::ktdf_lowering::KTDFLoweringDialect"];
+  let constructor = "::scheduler::createMulticastGroupAssignmentPass()";
+}
+
 def NormalizeGridTo1DPass : Pass<"normalize-grid-to-1d", "mlir::ModuleOp"> {
   let summary = "Flatten N-D grids to 1-D and delinearize compute tile ids";
   let description = [{

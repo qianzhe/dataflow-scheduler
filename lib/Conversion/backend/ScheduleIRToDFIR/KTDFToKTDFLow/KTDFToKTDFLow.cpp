@@ -325,6 +325,17 @@ struct KTDFToKTDFLoweringPass
     for (auto func : funcs) {
       LDBG(1) << "Running " << PASS_NAME << " on " << func.getName();
 
+      // multicast-group-assignment replaces the ktdf multicast groups with
+      // ktdf_lowering ones, which this lowering carries through untouched.
+      mlir::WalkResult unassigned =
+          func.walk([](mlir::ktdf::ConstructMulticastGroupOp group) {
+            group.emitOpError(
+                "has no group id: run multicast-group-assignment before "
+                "ktdf-to-ktdflowering");
+            return mlir::WalkResult::interrupt();
+          });
+      if (unassigned.wasInterrupted()) return signalPassFailure();
+
       // Pre-compute stages for reuse across multiple steps
       llvm::SmallVector<mlir::ktdf::StageOp, 8> stages;
       mlir::ktdf::collectStages(func, stages);

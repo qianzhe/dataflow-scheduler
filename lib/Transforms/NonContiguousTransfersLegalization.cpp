@@ -647,7 +647,8 @@ void rewriteToMemoryOrder(mlir::Value val) {
 }
 
 /// Replaces `op` with a new data_transfer having the updated `src`/`dst` access
-/// parameters and optional `mode`, preserving any discardable attributes.
+/// parameters and optional `mode`, preserving its multicast groups and any
+/// discardable attributes.
 void rewriteTransfer(mlir::ktdf::DataTransferOp op, const Access& src,
                      const Access& dst,
                      std::optional<mlir::ktdf::TransferMode> mode,
@@ -656,7 +657,7 @@ void rewriteTransfer(mlir::ktdf::DataTransferOp op, const Access& src,
   auto new_op = mlir::ktdf::DataTransferOp::create(
       builder, op.getLoc(), op.getSource(), src.map, src.indices, src.sizes,
       op.getDestination(), dst.map, dst.indices, dst.sizes,
-      mode.value_or(op.getTransferMode()));
+      mode.value_or(op.getTransferMode()), op.getMulticastInfo());
   for (mlir::NamedAttribute attr : op->getDiscardableAttrs()) {
     new_op->setDiscardableAttr(attr.getName(), attr.getValue());
   }

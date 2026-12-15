@@ -429,10 +429,17 @@ ktdf::DataTransferOp StageCoarseningBufferCloner::cloneDataTransfer(
   src_sizes.insert(src_sizes.begin(), src_prepend, one);
   dst_sizes.insert(dst_sizes.begin(), dst_prepend, one);
 
+  // The multicast groups are defined before the transfer in the same body, so
+  // they have been cloned already. The source is unchanged, so every tile of a
+  // group still reads the same data.
+  llvm::SmallVector<Value> multicast_info = llvm::map_to_vector(
+      transfer_op.getMulticastInfo(),
+      [&](Value group) { return value_map.lookupOrDefault(group); });
+
   auto new_transfer = DataTransferOp::create(
       builder, transfer_op.getLoc(), src, new_src_map, new_src_indices,
       src_sizes, dst, new_dst_map, new_dst_indices, dst_sizes,
-      transfer_op.getTransferMode());
+      transfer_op.getTransferMode(), multicast_info);
 
   // Copy what the structural builder arguments do not cover.
   new_transfer->setDiscardableAttrs(transfer_op->getRawDictionaryAttrs());

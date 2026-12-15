@@ -34,7 +34,9 @@
 #include "dataflow-scheduler/Analysis/ArchViews/MemoryTree.h"
 #include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
 #include "dataflow-scheduler/Dialect/KTDFArch/Analysis/DeviceManager.h"
+#include "dataflow-scheduler/Dialect/KTDFArch/Analysis/ResourceKinds.h"
 #include "dataflow-scheduler/Dialect/KTDFArch/KTDFArchAttributes.h"
+#include "dataflow-scheduler/Dialect/KTDFArch/KTDFArchIntrinsics.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "dataflow-scheduler/Utils/SchedulerExtContext.h"
 #include "ktir/Dialect/KTDP/KTDP.h"
@@ -428,7 +430,9 @@ auto getMemoryKind(mlir::Value memref) -> mlir::ktdf_arch::KindAttr {
 }
 
 auto classify(mlir::ktdf::DataTransferOp transfer,
-              const arch_view::MemoryTree& memory_tree) -> TransferClass {
+              const arch_view::MemoryTree& memory_tree,
+              const mlir::ktdf_arch::ResourceKinds& resource_kinds)
+    -> TransferClass {
   if (!transfer.isSourceMemRef() || !transfer.isDestMemRef()) {
     return TransferClass::None;
   }
@@ -442,6 +446,13 @@ auto classify(mlir::ktdf::DataTransferOp transfer,
            memory_tree.isBelowScratchPad(kind);
   };
   if (!is_per_core(dest)) {
+    return TransferClass::None;
+  }
+  // An indirect address buffer belongs to the unit that fills it, and
+  // indirect-addr-buf-fill-legalization reroutes its fill through staging
+  // stages of its own. It is not a multicast destination.
+  if (resource_kinds
+          .getFeature<mlir::ktdf_arch::feature::IndirectAddressBuffer>(dest)) {
     return TransferClass::None;
   }
   if (memory_tree.isGlobalMemory(source)) {
@@ -473,7 +484,8 @@ struct MulticastCreationPass
  private:
   /// Makes the candidate transfers of @p func multicast.
   auto processFunction(mlir::func::FuncOp func,
-                       const arch_view::MemoryTree& memory_tree)
+                       const arch_view::MemoryTree& memory_tree,
+                       const mlir::ktdf_arch::ResourceKinds& resource_kinds)
       -> mlir::LogicalResult;
 
   /// Groups the tiles of @p tiles by the source footprint of @p transfer .
@@ -498,11 +510,13 @@ void MulticastCreationPass::runOnOperation() {
   }
   auto& memory_tree =
       device_manager.getOrCreateView<arch_view::MemoryTree>(*device);
+  auto& resource_kinds =
+      device_manager.getOrCreateView<mlir::ktdf_arch::ResourceKinds>(*device);
 
   llvm::SmallVector<mlir::func::FuncOp> funcs;
   module_op.walk([&](mlir::func::FuncOp func) { funcs.push_back(func); });
   for (mlir::func::FuncOp func : funcs) {
-    if (failed(processFunction(func, memory_tree))) {
+    if (failed(processFunction(func, memory_tree, resource_kinds))) {
       signalPassFailure();
       return;
     }
@@ -562,7 +576,8 @@ auto MulticastCreationPass::groupTiles(mlir::ktdf::DataTransferOp transfer,
 }
 
 auto MulticastCreationPass::processFunction(
-    mlir::func::FuncOp func, const arch_view::MemoryTree& memory_tree)
+    mlir::func::FuncOp func, const arch_view::MemoryTree& memory_tree,
+    const mlir::ktdf_arch::ResourceKinds& resource_kinds)
     -> mlir::LogicalResult {
   const auto grid = getGrid(func);
   if (!grid) {
@@ -588,7 +603,7 @@ auto MulticastCreationPass::processFunction(
 
   SourceFootprint footprint(func.getContext());
   for (mlir::ktdf::DataTransferOp transfer : transfers) {
-    const auto transfer_class = classify(transfer, memory_tree);
+    const auto transfer_class = classify(transfer, memory_tree, resource_kinds);
     if (transfer_class == TransferClass::None) {
       continue;
     }

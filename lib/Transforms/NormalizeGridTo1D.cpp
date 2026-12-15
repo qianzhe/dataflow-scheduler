@@ -22,6 +22,7 @@
 
 #include <memory>
 
+#include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
 #include "dataflow-scheduler/Transforms/Passes.h"
 #include "ktir/Dialect/KTDP/KTDP.h"
 #include "llvm/ADT/SmallVector.h"
@@ -89,6 +90,17 @@ llvm::SmallVector<mlir::Value> delinearizeRowMajor(
   return coords;
 }
 
+// Row-major flat index of an in-grid point. dims is outermost-first and has
+// the point's rank.
+int64_t linearizeRowMajor(llvm::ArrayRef<int64_t> point,
+                          llvm::ArrayRef<int64_t> dims) {
+  int64_t flat = 0;
+  for (auto [coord, dim] : llvm::zip_equal(point, dims)) {
+    flat = flat * dim + coord;
+  }
+  return flat;
+}
+
 struct NormalizeGridTo1DPass
     : public impl::NormalizeGridTo1DPassBase<NormalizeGridTo1DPass> {
   void runOnOperation() override {
@@ -135,6 +147,31 @@ struct NormalizeGridTo1DPass
           func->setAttr(
               "grid", mlir::ArrayAttr::get(
                           ctx, {mlir::IntegerAttr::get(index_ty, flat_size)}));
+
+          // Rewrite each compute-tile group's N-D points to 1-D flat points,
+          // with the same row-major numbering as the tile ids below. The
+          // grid and the groups change in the same walk, so the verifier never
+          // sees a function whose groups have another rank than its grid.
+          llvm::SmallVector<mlir::ktdf::ConstructComputeTileGroupOp> group_ops;
+          func.walk([&](mlir::ktdf::ConstructComputeTileGroupOp op) {
+            group_ops.push_back(op);
+          });
+
+          for (mlir::ktdf::ConstructComputeTileGroupOp op : group_ops) {
+            llvm::SmallVector<mlir::Attribute> flat_points;
+            flat_points.reserve(op.size());
+            for (auto [index, point] : llvm::enumerate(op.getTilePoints())) {
+              if (point.size() != k) {
+                op.emitError("compute-tile point #")
+                    << index << " has rank " << point.size()
+                    << ", which does not match grid rank (" << k << ")";
+                return mlir::WalkResult::interrupt();
+              }
+              const int64_t flat = linearizeRowMajor(point, dims);
+              flat_points.push_back(mlir::DenseI64ArrayAttr::get(ctx, {flat}));
+            }
+            op.setTilesAttr(mlir::ArrayAttr::get(ctx, flat_points));
+          }
 
           // Rewrite each get_compute_tile_id in this function.
           llvm::SmallVector<mlir::ktdp::GetComputeTileIdOp> tile_ops;

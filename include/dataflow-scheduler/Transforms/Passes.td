@@ -71,7 +71,9 @@ def NormalizeGridTo1DPass : Pass<"normalize-grid-to-1d", "mlir::ModuleOp"> {
     1-D entry equal to the row-major product of its dimensions, and converts
     the matching multi-result `ktdp.get_compute_tile_id` into a single-result
     flat id whose original per-dimension coordinates are reconstructed with
-    row-major `arith.divui`/`arith.remui`. 1-D grids pass through unchanged.
+    row-major `arith.divui`/`arith.remui`. Each `ktdf.construct_compute_tile_group`
+    in the function gets its N-D points replaced by 1-D flat points, numbered
+    the same row-major way. 1-D grids pass through unchanged.
   }];
   let constructor = "::scheduler::createNormalizeGridTo1DPass()";
   let dependentDialects = [

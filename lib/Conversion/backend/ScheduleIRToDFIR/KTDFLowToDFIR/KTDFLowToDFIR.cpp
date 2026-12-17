@@ -25,6 +25,7 @@
 #include <mlir/Transforms/RegionUtils.h>
 
 #include "dataflow-scheduler/Analysis/ArchViews/MemoryTree.h"
+#include "dataflow-scheduler/Analysis/ArchViews/RoutingGraph.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/LogicalMemoryViewBuilder.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/OperationLowerings.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/PreludeWorkPartition.h"
@@ -107,6 +108,9 @@ struct KTDFLowToDFIRPass
     }
     auto& memory_tree =
         default_device.getRef().getOrCreateView<arch_view::MemoryTree>();
+    // Locates the producers of multicast groups.
+    const auto& routing_graph =
+        default_device.getRef().getOrCreateView<arch_view::RoutingGraph>();
 
     // The run's symbols, numbered once for the whole module: nothing sets a
     // range of ids aside, so two functions cannot each start from the top. This
@@ -157,7 +161,8 @@ struct KTDFLowToDFIRPass
 
       // Run operation lowerings after program units have been created
       if (mlir::failed(runOperationLowerings(func, schedulerExtContext(),
-                                             components, mapping, symbols))) {
+                                             components, mapping, routing_graph,
+                                             symbols))) {
         func.emitError("failed to run operation lowerings for ")
             << func.getName();
         return signalPassFailure();

@@ -24,6 +24,7 @@
 #ifndef DATAFLOW_SCHEDULER_CONVERSION_KTDFLOWTODFIR_OPERATIONLOWERINGS_H_
 #define DATAFLOW_SCHEDULER_CONVERSION_KTDFLOWTODFIR_OPERATIONLOWERINGS_H_
 
+#include "dataflow-scheduler/Analysis/ArchViews/RoutingGraph.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/SymbolicStartAddress.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/UnitTypeDiscovery.h"
 #include "dataflow-scheduler/Dialect/KTDFArch/Analysis/Mapping.h"
@@ -39,7 +40,7 @@ mlir::LogicalResult runOperationLowerings(
     mlir::func::FuncOp func,
     const scheduler::SchedulerExtContext& scheduler_ctx,
     const ResourceToUnits& components, mlir::ktdf_arch::Mapping& mapping,
-    SymbolAllocator& symbols);
+    const arch_view::RoutingGraph& routing_graph, SymbolAllocator& symbols);
 
 }  // namespace scheduler
 

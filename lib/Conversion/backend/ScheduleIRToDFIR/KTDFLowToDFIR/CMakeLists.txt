@@ -12,6 +12,7 @@ add_dataflow_scheduler_library(DataflowSchedulerKTDFLowToDFIR
     BufferPhaseLowering.cpp
     DataTransferLowering.cpp
     LinalgLowering.cpp
+    MulticastLowering.cpp
 
   ADDITIONAL_HEADER_DIRS
     ${DataflowScheduler_SOURCE_DIR}/include/dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR

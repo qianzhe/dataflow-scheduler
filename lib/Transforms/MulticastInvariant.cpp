@@ -23,9 +23,11 @@
 
 #include "dataflow-scheduler/Transforms/MulticastInvariant.h"
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 
+#include "dataflow-scheduler/Dialect/Agen/Agen.h"
 #include "dataflow-scheduler/Dialect/KTDF/KTDF.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringMap.h"
@@ -73,6 +75,21 @@ class MulticastPreservedInstrumentation : public mlir::PassInstrumentation {
       after[path] = count;
     }
     op->walk([&](mlir::func::FuncOp func) { funcs[symbolPath(func)] = func; });
+
+    // A pass may move a function's body into a new function (wrap-program-dfir
+    // renames @f to @f_body in a nested module). Transfers in functions that
+    // did not exist before the pass can make up for that many lost ones.
+    llvm::StringMap<unsigned> before_map;
+    for (auto& [path, count] : before) before_map[path] = count;
+    unsigned moved = 0;
+    for (auto& entry : after) {
+      if (!before_map.contains(entry.getKey())) moved += entry.getValue();
+    }
+    unsigned lost = 0;
+    for (auto& [path, count] : before) {
+      lost += count - std::min(count, after.lookup(path));
+    }
+    if (lost <= moved) return;
 
     bool dropped = false;
     for (auto& [path, count] : before) {
@@ -124,8 +141,20 @@ auto scheduler::countMulticastTransfers(mlir::Operation* root)
   MulticastTransferCounts counts;
   root->walk([&](mlir::func::FuncOp func) {
     unsigned count = 0;
-    func.walk([&](mlir::ktdf::DataTransferOp transfer) {
-      if (transfer.hasMulticast()) ++count;
+    // A ktdf.data_transfer, and after ktdflowering-to-dfir the agen transfers
+    // it lowers to.
+    func.walk([&](mlir::Operation* op) {
+      if (auto transfer = mlir::dyn_cast<mlir::ktdf::DataTransferOp>(op)) {
+        if (transfer.hasMulticast()) ++count;
+      } else if (auto composite =
+                     mlir::dyn_cast<mlir::agen::CompositeLoadAndStoreOp>(op)) {
+        if (composite.getMulticastInfo()) ++count;
+      } else if (auto indirect = mlir::dyn_cast<
+                     mlir::agen::CompositeIndirectLoadAndStoreOp>(op)) {
+        if (indirect.getMulticastInfo()) ++count;
+      } else if (auto load = mlir::dyn_cast<mlir::agen::VectorLoadOp>(op)) {
+        if (load.getMulticastInfo()) ++count;
+      }
     });
     if (count != 0) counts.emplace_back(symbolPath(func), count);
   });

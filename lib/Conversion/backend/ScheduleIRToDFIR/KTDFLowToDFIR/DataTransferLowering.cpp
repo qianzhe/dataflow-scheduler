@@ -22,6 +22,7 @@
 #include <mlir/IR/Operation.h>
 
 #include "dataflow-scheduler/Conversion/Utils/Utils.h"
+#include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/MulticastLowering.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/Utils.h"
 #include "dataflow-scheduler/Dialect/Agen/Agen.h"
 #include "dataflow-scheduler/Dialect/Dataflow/Dataflow.h"
@@ -654,8 +655,11 @@ struct LowerIndDataTransferPattern
 struct LowerDataTransferPattern
     : public mlir::OpRewritePattern<mlir::ktdf::DataTransferOp> {
   LowerDataTransferPattern(mlir::MLIRContext* context,
-                           const ResourceToUnits& components)
-      : OpRewritePattern(context), components_(components) {}
+                           const ResourceToUnits& components,
+                           const arch_view::RoutingGraph& routing_graph)
+      : OpRewritePattern(context),
+        components_(components),
+        routing_graph_(routing_graph) {}
 
   mlir::LogicalResult matchAndRewrite(
       mlir::ktdf::DataTransferOp data_transfer_op,
@@ -675,6 +679,15 @@ struct LowerDataTransferPattern
       return mlir::failure();
     }
     auto transfer_type = *transfer_type_or;
+
+    // Checked before any IR is created, so a failure leaves the op as is.
+    auto multicast =
+        planMulticast(data_transfer_op, components_, routing_graph_);
+    if (mlir::failed(multicast)) return mlir::failure();
+    if (*multicast && transfer_type != DataTransferType::kLoadAndStore) {
+      return data_transfer_op.emitError(
+          "multicast is only supported on memory-to-memory transfers");
+    }
 
     // Get source and destination indices
     auto src_indices = data_transfer_op.getSourceIndices();
@@ -765,7 +778,7 @@ struct LowerDataTransferPattern
         return lowerAsLoadAndStore(
             rewriter, data_transfer_op, src_memref, dst_memref, src_indices,
             dst_indices, src_static_sizes, dst_static_sizes, src_num_dims,
-            dst_num_dims, vector_type, src_map, dst_map);
+            dst_num_dims, vector_type, src_map, dst_map, *multicast);
       }
 
       case DataTransferType::kLoadAndSend: {
@@ -812,6 +825,7 @@ struct LowerDataTransferPattern
 
  private:
   const ResourceToUnits& components_;
+  const arch_view::RoutingGraph& routing_graph_;
 
   /// Lower as CompositeLoadAndStore.
   ///
@@ -825,7 +839,8 @@ struct LowerDataTransferPattern
       mlir::ValueRange dst_indices, llvm::ArrayRef<int64_t> src_static_sizes,
       llvm::ArrayRef<int64_t> dst_static_sizes, unsigned src_num_dims,
       unsigned dst_num_dims, mlir::VectorType vector_type,
-      mlir::AffineMap src_map, mlir::AffineMap dst_map) const {
+      mlir::AffineMap src_map, mlir::AffineMap dst_map,
+      const std::optional<MulticastPlan>& multicast) const {
     auto* context = rewriter.getContext();
     const int64_t total = vector_type.getNumElements();
 
@@ -979,12 +994,21 @@ struct LowerDataTransferPattern
     auto store_addr_map = mlir::AffineMap::get(
         num_time_dims, 0, dst_time_dims.offsets(context), context);
 
+    // A multicast transfer gets its groups right before it, so inside the
+    // loop above when there is one.
+    mlir::Value multicast_info;
+    if (multicast) {
+      multicast_info =
+          emitMulticastInfo(rewriter, data_transfer_op.getLoc(), *multicast);
+    }
+
     // Create the CompositeLoadAndStoreOp
     mlir::agen::CompositeLoadAndStoreOp::create(
         rewriter, data_transfer_op.getLoc(), src_memref, dst_memref,
         /*dbgName=*/nullptr, src_map, load_indices, dst_map, store_indices,
         src_load_set, load_order, dst_store_set, store_order, {}, time_set,
-        time_order, load_addr_map, store_addr_map, load_iv_type);
+        time_order, load_addr_map, store_addr_map, load_iv_type,
+        /*dir=*/nullptr, multicast_info);
 
     // Erase the original data_transfer operation
     rewriter.eraseOp(data_transfer_op);
@@ -1138,7 +1162,9 @@ struct LowerDataTransferPattern
 }  // namespace
 
 void scheduler::populateDataTransferLoweringPatterns(
-    mlir::RewritePatternSet& patterns, const ResourceToUnits& components) {
+    mlir::RewritePatternSet& patterns, const ResourceToUnits& components,
+    const arch_view::RoutingGraph& routing_graph) {
   patterns.add<LowerIndDataTransferPattern>(patterns.getContext(), components);
-  patterns.add<LowerDataTransferPattern>(patterns.getContext(), components);
+  patterns.add<LowerDataTransferPattern>(patterns.getContext(), components,
+                                         routing_graph);
 }

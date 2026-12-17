@@ -43,6 +43,7 @@ add_dataflow_scheduler_library(DataflowSchedulerTransforms
 
   LINK_LIBS PUBLIC
     KTIR::KtdpDialect
+    DataflowSchedulerDialects::AgenDialect
     DataflowScheduler::Analysis
     DataflowScheduler::ArchViews
     DataflowScheduler::ConversionUtils

@@ -19,6 +19,7 @@
 #ifndef DATAFLOW_SCHEDULER_CONVERSION_KTDFLOWTODFIR_DATATRANSFERLOWERING_H_
 #define DATAFLOW_SCHEDULER_CONVERSION_KTDFLOWTODFIR_DATATRANSFERLOWERING_H_
 
+#include "dataflow-scheduler/Analysis/ArchViews/RoutingGraph.h"
 #include "dataflow-scheduler/Conversion/backend/ScheduleIRToDFIR/KTDFLowToDFIR/UnitTypeDiscovery.h"
 #include "dataflow-scheduler/Dialect/KTDFArch/Analysis/Mapping.h"
 #include "mlir/IR/PatternMatch.h"
@@ -48,8 +49,10 @@ static constexpr llvm::StringLiteral kAccessGranularityAttrName =
     "dataflow_scheduler.access_granularity";
 
 /// Register LowerDataTransferPattern into the given pattern set.
-void populateDataTransferLoweringPatterns(mlir::RewritePatternSet& patterns,
-                                          const ResourceToUnits& components);
+/// @p routing_graph locates the producers of multicast groups.
+void populateDataTransferLoweringPatterns(
+    mlir::RewritePatternSet& patterns, const ResourceToUnits& components,
+    const arch_view::RoutingGraph& routing_graph);
 
 }  // namespace scheduler
 

@@ -923,7 +923,7 @@ mlir::LogicalResult scheduler::runOperationLowerings(
     mlir::func::FuncOp func,
     const scheduler::SchedulerExtContext& scheduler_ctx,
     const ResourceToUnits& components, mlir::ktdf_arch::Mapping& mapping,
-    SymbolAllocator& symbols) {
+    const arch_view::RoutingGraph& routing_graph, SymbolAllocator& symbols) {
   // Lower linalg.generic compute operations and FIFO operations
   mlir::RewritePatternSet patterns(func.getContext());
   populateLinalgLoweringPatterns(patterns, symbols);
@@ -931,7 +931,7 @@ mlir::LogicalResult scheduler::runOperationLowerings(
   patterns.add<LowerReadFromFifoPattern>(func.getContext(), mapping.byKind(),
                                          components);
   patterns.add<LowerWriteToFifoPattern>(func.getContext(), components);
-  populateDataTransferLoweringPatterns(patterns, components);
+  populateDataTransferLoweringPatterns(patterns, components, routing_graph);
   patterns.add<LowerSignalPattern>(func.getContext(), scheduler_ctx,
                                    components);
   patterns.add<LowerGetTileSizePattern>(func.getContext(), scheduler_ctx,
